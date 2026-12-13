@@ -1,0 +1,6 @@
+{
+  "name": "Carrossel IA — Maestros da IA",
+  "description": "Estúdio inteligente de criação de carrosséis e stories com Copiloto de Voz e Texto, múltiplos formatos para redes sociais, Pinterest, Google e Sites, upload local de imagens e exportação em lote.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
