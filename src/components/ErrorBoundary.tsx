@@ -22,6 +22,14 @@ export class StudioErrorBoundary extends React.Component<
     };
   }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('[StudioErrorBoundary] Uncaught UI error:', {
+      name: error?.name || 'Error',
+      message: error?.message || 'Unknown UI error',
+      componentStack: info?.componentStack?.slice(0, 600) || '',
+    });
+  }
+
   handleRecover = () => {
     this.setState({ hasError: false, errorMessage: '' });
   };

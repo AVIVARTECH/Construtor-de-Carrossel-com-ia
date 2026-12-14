@@ -151,7 +151,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']);
 
-      allow delete: if false;
+      // LGPD Right to Erasure: only the verified account owner may delete their own profile document
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
 
       // --- Subcollection: /users/{userId}/projects/{projectId} ---
       match /projects/{projectId} {

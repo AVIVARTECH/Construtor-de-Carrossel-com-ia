@@ -24,6 +24,7 @@ import type {
   SavedCarouselProject,
   StorageBackendUsed,
 } from '../utils/projectStorageLogic';
+import { apiFetch } from '../utils/apiClient';
 
 interface ProjectsAndBackupModalProps {
   isOpen: boolean;
@@ -114,7 +115,7 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
         : 'Preparando Projeto Completo (.ZIP)...'
     );
     try {
-      const response = await fetch(`/api/download/app-package?type=${variant}`, {
+      const response = await apiFetch(`/api/download/app-package?type=${variant}`, {
         method: 'GET',
         credentials: 'same-origin',
       });

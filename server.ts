@@ -80,6 +80,24 @@ import {
   buildContextualStrategyPresets,
   normalizeAiStrategyPresets,
 } from './src/utils/briefingStrategyPresets.ts';
+import {
+  createAiAccessPolicyMiddleware,
+  createAttachFirebaseIdentityMiddleware,
+  getConfiguredFirebaseProjectId,
+  requireAuthenticatedUser,
+  requirePermission,
+  type AuthenticatedRequest,
+} from './server/firebaseTokenVerifier.ts';
+import {
+  applySecurityHeaders,
+  createCorsMiddleware,
+  createEdgeTokenMiddleware,
+  createRateLimiter,
+  extractClientIp,
+  globalErrorHandler,
+  safeResolveConfinementPath,
+} from './server/securityMiddleware.ts';
+import { AiUsageTracker } from './server/usageTracker.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -248,7 +266,131 @@ async function generateTextWithFallback(
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(applySecurityHeaders);
   app.use(express.json({ limit: '15mb' }));
+
+  const aiUsageTracker = new AiUsageTracker({
+    authenticatedDailyLimit: Number(process.env.AI_DAILY_LIMIT_AUTHENTICATED) || 300,
+    anonymousDailyLimit: Number(process.env.AI_DAILY_LIMIT_ANONYMOUS) || 120,
+  });
+
+  const aiRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequestsAuthenticated: 40,
+    maxRequestsAnonymous: 20,
+    bucketName: 'ai',
+  });
+
+  const downloadRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequestsAuthenticated: 10,
+    maxRequestsAnonymous: 5,
+    bucketName: 'download',
+  });
+
+  const aiAccessPolicy = createAiAccessPolicyMiddleware();
+
+  // Global /api middleware pipeline: strict CORS -> optional Cloudflare edge-token -> Firebase ID token verifier
+  app.use('/api', createCorsMiddleware());
+  app.use('/api', createEdgeTokenMiddleware());
+  app.use('/api', createAttachFirebaseIdentityMiddleware());
+
+  // Centralized protection + usage tracking across all 11 AI endpoints
+  const AI_ENDPOINT_PATHS = [
+    '/api/copilot/suggest',
+    '/api/briefing/strategy-presets',
+    '/api/copilot/ask',
+    '/api/copilot/tts',
+    '/api/carousel/generate',
+    '/api/typography/suggest',
+    '/api/typography/suggest-body',
+    '/api/carousel/evaluate',
+    '/api/carousel/optimize',
+    '/api/copy/generate',
+    '/api/design/generate',
+  ];
+
+  const trackAiUsageMiddleware = (
+    req: AuthenticatedRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    const isAuthed = Boolean(req.authUser?.uid);
+    const subjectKey = isAuthed
+      ? `uid:${req.authUser!.uid}`
+      : `ip:${extractClientIp(req)}`;
+    const result = aiUsageTracker.recordCall(subjectKey, req.path, isAuthed);
+    res.setHeader('X-AI-Daily-Limit', String(result.snapshot.dailyLimit));
+    res.setHeader('X-AI-Daily-Remaining', String(result.snapshot.remainingCalls));
+    if (!result.allowed) {
+      return res.status(429).json({
+        error:
+          'Limite diário de chamadas de IA atingido para esta sessão. Entre com sua conta ou aguarde a renovação diária.',
+        code: 'AI_DAILY_QUOTA_EXCEEDED',
+        usage: {
+          totalCalls: result.snapshot.totalCalls,
+          dailyLimit: result.snapshot.dailyLimit,
+          remainingCalls: 0,
+          windowDateUtc: result.snapshot.windowDateUtc,
+        },
+      });
+    }
+    return next();
+  };
+
+  for (const endpointPath of AI_ENDPOINT_PATHS) {
+    app.post(endpointPath, aiAccessPolicy, aiRateLimiter, trackAiUsageMiddleware);
+  }
+
+  // Protected Identity Verification Endpoint (returns backend-verified Firebase claims)
+  app.get(
+    '/api/auth/me',
+    requireAuthenticatedUser(),
+    requirePermission('account:read'),
+    (req: AuthenticatedRequest, res) => {
+      const user = req.authUser!;
+      return res.json({
+        authenticated: true,
+        user: {
+          uid: user.uid,
+          email: user.email,
+          emailVerified: user.emailVerified,
+          name: user.name,
+          picture: user.picture,
+          signInProvider: user.signInProvider,
+          role: user.role,
+          permissions: user.permissions,
+          authTimeIso: new Date(user.authTime * 1000).toISOString(),
+          expiresAtIso: new Date(user.expiresAt * 1000).toISOString(),
+        },
+      });
+    }
+  );
+
+  // Protected AI Consumption & Quota Monitoring Endpoint
+  app.get(
+    '/api/usage/me',
+    requireAuthenticatedUser(),
+    requirePermission('usage:read'),
+    (req: AuthenticatedRequest, res) => {
+      const user = req.authUser!;
+      const snapshot = aiUsageTracker.getSnapshot(`uid:${user.uid}`, true);
+      return res.json({
+        uid: user.uid,
+        role: user.role,
+        usage: {
+          windowDateUtc: snapshot.windowDateUtc,
+          totalCalls: snapshot.totalCalls,
+          dailyLimit: snapshot.dailyLimit,
+          remainingCalls: snapshot.remainingCalls,
+          byEndpoint: snapshot.byEndpoint,
+          lastCallAtIso: snapshot.lastCallAtIso,
+        },
+      });
+    }
+  );
 
   // 1. Per-Field AI Copilot Suggestion & Voice Mentoring Endpoint
   app.post('/api/copilot/suggest', async (req, res) => {
@@ -2524,18 +2666,25 @@ REGRAS OBRIGATÓRIAS DE DIREÇÃO DE ARTE INTELIGENTE:
     }
   });
 
-  // Direct authenticated download endpoint for compiled portable app packages (fetched as Blob inside iframe)
-  app.get('/api/download/app-package', (req, res) => {
+  // Direct download endpoint for compiled portable app packages (path-confined & rate-limited)
+  app.get('/api/download/app-package', downloadRateLimiter, (req, res) => {
     const variant = req.query.type === 'source' ? 'source' : 'build';
     const filename =
       variant === 'source'
         ? 'carrossel-ia-projeto-completo.zip'
         : 'carrossel-ia-build-html.zip';
-    const candidates = [
-      path.join(__dirname, 'public', 'downloads', filename),
-      path.join(__dirname, 'dist', 'downloads', filename),
+    const candidateDirs = [
+      path.join(__dirname, 'public', 'downloads'),
+      path.join(__dirname, 'dist', 'downloads'),
     ];
-    const zipPath = candidates.find((p) => fs.existsSync(p));
+    let zipPath: string | null = null;
+    for (const dir of candidateDirs) {
+      const resolved = safeResolveConfinementPath(dir, filename);
+      if (resolved && fs.existsSync(resolved)) {
+        zipPath = resolved;
+        break;
+      }
+    }
     if (!zipPath) {
       return res.status(404).json({
         error: 'Pacote compilado ainda não encontrado. Gere o build do aplicativo primeiro.',
@@ -2548,8 +2697,19 @@ REGRAS OBRIGATÓRIAS DE DIREÇÃO DE ARTE INTELIGENTE:
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      service: 'maestro-studio-ai-backend',
+      timestamp: new Date().toISOString(),
+      firebaseProjectConfigured: Boolean(getConfiguredFirebaseProjectId()),
+      geminiConfigured: Boolean(getGenAIClient()),
+      requireAuthForAi: process.env.REQUIRE_AUTH_FOR_AI === 'true',
+      edgeTokenProtected: Boolean(process.env.BACKEND_EDGE_TOKEN?.trim()),
+    });
   });
+
+  // Centralized JSON error handler for /api/* (prevents stack traces / raw HTML on malformed JSON)
+  app.use('/api', globalErrorHandler);
 
   if (process.env.NODE_ENV !== 'production') {
     const vitePromise = import('vite').then(({ createServer }) =>
@@ -2577,6 +2737,8 @@ REGRAS OBRIGATÓRIAS DE DIREÇÃO DE ARTE INTELIGENTE:
     });
   }
 
+  app.use(globalErrorHandler);
+
   const portArgIndex = process.argv.indexOf('--port');
   const cliPort =
     portArgIndex !== -1 && process.argv[portArgIndex + 1]
@@ -2591,6 +2753,11 @@ REGRAS OBRIGATÓRIAS DE DIREÇÃO DE ARTE INTELIGENTE:
     console.log(`Carrossel IA server running on http://localhost:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  const msg = reason instanceof Error ? reason.message : String(reason);
+  console.error('[Process unhandledRejection]', msg);
+});
 
 startServer().catch((err) => {
   console.error('Fatal error starting Carrossel IA server:', err);

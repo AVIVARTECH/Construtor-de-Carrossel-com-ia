@@ -606,3 +606,64 @@ export async function deleteBrandKitFromCloud(
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
 }
+
+/**
+ * LGPD Right to Erasure: removes all user-owned subcollection documents (projects & brandKits)
+ * and finally deletes the user's parent profile document (/users/{uid}).
+ */
+export async function purgeAllUserCloudData(uid: string): Promise<{
+  deletedProjects: number;
+  deletedBrandKits: number;
+  deletedProfile: boolean;
+}> {
+  const safeUid = sanitizeFirestoreDocId(uid, 'user');
+  let deletedProjects = 0;
+  let deletedBrandKits = 0;
+
+  try {
+    const projectsSnap = await getDocs(
+      query(
+        collection(db, 'users', safeUid, 'projects'),
+        where('ownerId', '==', safeUid),
+        limit(FIREBASE_SCHEMA_LIMITS.queryLimit)
+      )
+    );
+    for (const d of projectsSnap.docs) {
+      await deleteDoc(d.ref);
+      deletedProjects += 1;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}/projects`);
+  }
+
+  try {
+    const kitsSnap = await getDocs(
+      query(
+        collection(db, 'users', safeUid, 'brandKits'),
+        where('ownerId', '==', safeUid),
+        limit(FIREBASE_SCHEMA_LIMITS.queryLimit)
+      )
+    );
+    for (const d of kitsSnap.docs) {
+      await deleteDoc(d.ref);
+      deletedBrandKits += 1;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}/brandKits`);
+  }
+
+  let deletedProfile = false;
+  try {
+    const userRef = doc(db, 'users', safeUid);
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      await deleteDoc(userRef);
+      deletedProfile = true;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}`);
+  }
+
+  return { deletedProjects, deletedBrandKits, deletedProfile };
+}
+

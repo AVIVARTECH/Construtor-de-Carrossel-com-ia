@@ -58,6 +58,8 @@ import { EditorialStepperBar } from './components/EditorialStepperBar';
 import { VoiceMentorDrawer } from './components/VoiceMentorDrawer';
 import { FloatingToast } from './components/FloatingToast';
 import { ProjectsAndBackupModal } from './components/ProjectsAndBackupModal';
+import { AccountAuthModal } from './components/AccountAuthModal';
+import { apiFetch } from './utils/apiClient';
 import {
   SlideStudioWorkspace,
   type StudioViewMode,
@@ -183,6 +185,7 @@ export default function App() {
   const [showSafeZones, setShowSafeZones] = useState(false);
   const [isVoiceDrawerOpen, setIsVoiceDrawerOpen] = useState(false);
   const [isProjectsModalOpen, setIsProjectsModalOpen] = useState(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
 
   // Persistence, Projects Library, Brand Kits & Undo/Redo History
   const [activeProjectId, setActiveProjectId] = useState<string>('proj-default');
@@ -254,7 +257,7 @@ export default function App() {
     setIsLoadingStrategyPresets(true);
     setStatusBanner('A IA está criando 7 sugestões estratégicas sob medida para o seu tema...');
     try {
-      const response = await fetch('/api/briefing/strategy-presets', {
+      const response = await apiFetch('/api/briefing/strategy-presets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ briefing }),
@@ -567,12 +570,32 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [brandKits, buildCurrentProjectRecord, isHydratedFromStorage, savedProjects]);
 
+  // Global unhandledrejection guard so transient async errors never silently crash the studio
+  useEffect(() => {
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const msg =
+        event.reason instanceof Error ? event.reason.message : String(event.reason || '');
+      if (msg) {
+        console.error('[Studio unhandledRejection]', msg.slice(0, 300));
+      }
+    };
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+  }, []);
+
   // Firebase Cloud Hydration & Merge when user signs in (Master Gate first, then subcollections)
   const cloudUid = cloudUser?.uid ?? null;
+  const cloudEmailVerified = Boolean(cloudUser?.emailVerified);
+  const cloudUserRef = useRef(cloudUser);
+  useEffect(() => {
+    cloudUserRef.current = cloudUser;
+  }, [cloudUser]);
+
   useEffect(() => {
     if (!authReady || !isHydratedFromStorage) return;
 
-    if (!cloudUser || !cloudUid) {
+    const currentCloudUser = cloudUserRef.current;
+    if (!currentCloudUser || !cloudUid) {
       cloudProfileReadyUidRef.current = null;
       knownCloudProjectIdsRef.current.clear();
       knownCloudKitIdsRef.current.clear();
@@ -582,12 +605,21 @@ export default function App() {
       return;
     }
 
+    if (!cloudEmailVerified) {
+      cloudProfileReadyUidRef.current = null;
+      setCloudSyncState('idle');
+      setCloudSyncError(
+        'Verifique seu e-mail para ativar a sincronização no Firestore. Seus projetos locais continuam salvos normalmente.'
+      );
+      return;
+    }
+
     let cancelled = false;
     (async () => {
       setCloudSyncState('syncing');
       setCloudSyncError(null);
       try {
-        await ensureUserProfile(cloudUser);
+        await ensureUserProfile(currentCloudUser);
         if (cancelled) return;
         cloudProfileReadyUidRef.current = cloudUid;
 
@@ -643,7 +675,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, cloudUid, cloudUser, isHydratedFromStorage]);
+  }, [authReady, cloudUid, cloudEmailVerified, isHydratedFromStorage]);
 
   // Debounced, quota-efficient Firestore auto-save for the active project (skips no-op writes)
   useEffect(() => {
@@ -788,7 +820,7 @@ export default function App() {
       };
 
       try {
-        const res = await fetch('/api/copilot/tts', {
+        const res = await apiFetch('/api/copilot/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text }),
@@ -859,7 +891,7 @@ export default function App() {
       setIsLoadingCopilotField(fieldId);
 
       try {
-        const response = await fetch('/api/copilot/suggest', {
+        const response = await apiFetch('/api/copilot/suggest', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fieldId, briefing: targetBriefing }),
@@ -960,7 +992,7 @@ export default function App() {
   const handleAskCopilotQuestion = async (question: string) => {
     setIsLoadingCopilotField(activeFieldId);
     try {
-      const response = await fetch('/api/copilot/ask', {
+      const response = await apiFetch('/api/copilot/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: question, briefing }),
@@ -1587,7 +1619,7 @@ export default function App() {
 
     const syncThemeDesign = async (freshSlides: GeneratedCarouselResult['slides']) => {
       try {
-        const designRes = await fetch('/api/design/generate', {
+        const designRes = await apiFetch('/api/design/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1637,7 +1669,7 @@ export default function App() {
     };
 
     try {
-      const response = await fetch('/api/carousel/generate', {
+      const response = await apiFetch('/api/carousel/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ briefing }),
@@ -1887,7 +1919,7 @@ export default function App() {
     setStatusBanner('A IA está analisando o estilo visual e selecionando fontes no Google Fonts...');
 
     try {
-      const response = await fetch('/api/typography/suggest', {
+      const response = await apiFetch('/api/typography/suggest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ briefing }),
@@ -2001,7 +2033,7 @@ export default function App() {
     const activeBg = getActiveColors(briefing).bg;
 
     try {
-      const response = await fetch('/api/typography/suggest-body', {
+      const response = await apiFetch('/api/typography/suggest-body', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ briefing, headingFont: typography.headingFont }),
@@ -2075,7 +2107,7 @@ export default function App() {
       setStatusBanner('Executando auditoria calibrada de pontuação, classificação e ranking...');
 
       try {
-        const response = await fetch('/api/carousel/evaluate', {
+        const response = await apiFetch('/api/carousel/evaluate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2136,7 +2168,7 @@ export default function App() {
     setStatusBanner('Comitê multidisciplinar corrigindo todos os critérios pendentes da auditoria...');
 
     try {
-      const response = await fetch('/api/carousel/optimize', {
+      const response = await apiFetch('/api/carousel/optimize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2265,7 +2297,7 @@ export default function App() {
     setStatusBanner(`Copiloto de Copy redigindo o texto exato dos ${briefing.slideCount} slides...`);
 
     try {
-      const response = await fetch('/api/copy/generate', {
+      const response = await apiFetch('/api/copy/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ briefing, summary: copySummary }),
@@ -2387,7 +2419,7 @@ export default function App() {
     );
 
     try {
-      const res = await fetch('/api/design/generate', {
+      const res = await apiFetch('/api/design/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2564,34 +2596,34 @@ export default function App() {
               <span className="hidden sm:inline">Projetos</span>
             </button>
 
-            {/* Firebase Google Sign-In / Cloud Account Button */}
+            {/* Firebase Auth / Cloud Account Button */}
             {cloudUser ? (
               <button
                 type="button"
-                onClick={() => setIsProjectsModalOpen(true)}
+                onClick={() => setIsAccountModalOpen(true)}
                 data-testid="header-cloud-account"
-                title={`Conectado na nuvem Firebase como ${cloudUser.displayName || cloudUser.email || 'Conta Google'}`}
+                title={`Conta conectada: ${cloudUser.displayName || cloudUser.email || 'Conta Firebase'}`}
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium bg-slate-900 text-emerald-300 border border-emerald-500/40 hover:bg-slate-800 cursor-pointer whitespace-nowrap max-w-[160px]"
               >
                 <Cloud
                   className={`w-3.5 h-3.5 shrink-0 ${cloudSyncState === 'syncing' ? 'animate-pulse text-amber-300' : 'text-emerald-400'}`}
                 />
                 <span className="hidden md:inline truncate">
-                  {cloudUser.displayName?.split(' ')[0] || 'Nuvem'}
+                  {cloudUser.displayName?.split(' ')[0] || 'Conta'}
                 </span>
               </button>
             ) : (
               <button
                 type="button"
                 disabled={isSigningIn}
-                onClick={handleGoogleSignIn}
+                onClick={() => setIsAccountModalOpen(true)}
                 data-testid="header-google-signin"
-                title="Entrar com Google para sincronizar projetos na nuvem"
+                title="Entrar ou criar conta para sincronizar projetos na nuvem"
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-60 cursor-pointer whitespace-nowrap"
               >
                 <LogIn className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span className="hidden md:inline">
-                  {isSigningIn ? 'Entrando...' : 'Entrar com Google'}
+                  {isSigningIn ? 'Entrando...' : 'Entrar / Conta'}
                 </span>
               </button>
             )}
@@ -3737,6 +3769,14 @@ export default function App() {
         cloudSyncError={cloudSyncError}
         onSignInWithGoogle={handleGoogleSignIn}
         onSignOut={handleGoogleSignOut}
+        onSyncNowToCloud={handleSyncNowToCloud}
+      />
+
+      {/* Account, Authentication (Google + Email/Password), Backend Session Audit & LGPD Modal */}
+      <AccountAuthModal
+        isOpen={isAccountModalOpen}
+        onClose={() => setIsAccountModalOpen(false)}
+        cloudSyncState={cloudSyncState}
         onSyncNowToCloud={handleSyncNowToCloud}
       />
     </div>

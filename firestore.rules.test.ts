@@ -55,9 +55,10 @@ test('firestore.rules enforces all Eight Pillars and guards every collection dec
   assert.ok(RULES_TEXT.includes('c.hashtags.size() <= 30'));
   // 11: Master Gate on subcollection ops
   assert.ok(RULES_TEXT.includes('hasParentUser(userId)'));
-  // 12: PII directory enumeration blocked (no list on /users) + Secure List Queries
+  // 12: PII directory enumeration blocked (no list on /users) + Secure List Queries + LGPD verified owner delete
   assert.ok(RULES_TEXT.includes('allow list: if false;'));
   assert.ok(RULES_TEXT.includes('existing().ownerId == request.auth.uid'));
+  assert.ok(RULES_TEXT.includes('allow delete: if isVerifiedOwner(userId) && isValidId(userId);'));
 });
 
 test('client payload builders enforce exact firebase-blueprint.json bounds and strip base64 images', () => {
