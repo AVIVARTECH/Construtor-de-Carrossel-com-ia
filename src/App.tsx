@@ -21,6 +21,8 @@ import {
   ChevronRight,
   Palette,
   Loader2,
+  Cloud,
+  LogIn,
 } from 'lucide-react';
 import {
   PLATFORMS,
@@ -130,6 +132,18 @@ import {
   type EditorialStepId,
 } from './utils/editorialWorkflowLogic';
 import { renderSlideToCanvas } from './utils/slideCanvasEngine';
+import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
+import {
+  computeProjectCloudFingerprint,
+  deleteBrandKitFromCloud,
+  deleteProjectFromCloud,
+  ensureUserProfile,
+  loadCloudStudioData,
+  mergeBrandKitsWithCloud,
+  mergeProjectsWithCloud,
+  saveBrandKitToCloud,
+  saveProjectToCloud,
+} from './utils/firebaseStudioSync';
 
 const GUIDED_TOUR_FIELDS: BriefingFieldId[] = [
   'theme',
@@ -182,6 +196,39 @@ export default function App() {
   const [historyState, setHistoryState] = useState<HistoryStackState>(() =>
     createInitialHistoryState()
   );
+
+  // Firebase Auth & Firestore Cloud Sync State
+  const {
+    user: cloudUser,
+    authReady,
+    isSigningIn,
+    authError,
+    signInWithGoogle,
+    signOutUser,
+  } = useFirebaseAuth();
+  const [cloudSyncState, setCloudSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>(
+    'idle'
+  );
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const knownCloudProjectIdsRef = useRef<Set<string>>(new Set());
+  const knownCloudKitIdsRef = useRef<Set<string>>(new Set());
+  const lastSyncedProjectFingerprintRef = useRef<string>('');
+  const cloudProfileReadyUidRef = useRef<string | null>(null);
+  const savedProjectsRef = useRef<SavedCarouselProject[]>(savedProjects);
+  const brandKitsRef = useRef<BrandKitPreset[]>(brandKits);
+  const activeProjectIdRef = useRef<string>(activeProjectId);
+
+  useEffect(() => {
+    savedProjectsRef.current = savedProjects;
+  }, [savedProjects]);
+
+  useEffect(() => {
+    brandKitsRef.current = brandKits;
+  }, [brandKits]);
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId;
+  }, [activeProjectId]);
 
   // Copilot, Validation & Toast Feedback
   const [activeFieldId, setActiveFieldId] = useState<BriefingFieldId>('theme');
@@ -519,6 +566,113 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
   }, [brandKits, buildCurrentProjectRecord, isHydratedFromStorage, savedProjects]);
+
+  // Firebase Cloud Hydration & Merge when user signs in (Master Gate first, then subcollections)
+  const cloudUid = cloudUser?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !isHydratedFromStorage) return;
+
+    if (!cloudUser || !cloudUid) {
+      cloudProfileReadyUidRef.current = null;
+      knownCloudProjectIdsRef.current.clear();
+      knownCloudKitIdsRef.current.clear();
+      lastSyncedProjectFingerprintRef.current = '';
+      setCloudSyncState('idle');
+      setCloudSyncError(null);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      setCloudSyncState('syncing');
+      setCloudSyncError(null);
+      try {
+        await ensureUserProfile(cloudUser);
+        if (cancelled) return;
+        cloudProfileReadyUidRef.current = cloudUid;
+
+        const { projects: cloudProjects, brandKits: cloudKits } =
+          await loadCloudStudioData(cloudUid);
+        if (cancelled) return;
+
+        knownCloudProjectIdsRef.current = new Set(cloudProjects.map((p) => p.id));
+        knownCloudKitIdsRef.current = new Set(cloudKits.map((k) => k.id));
+
+        const mergedProjects = mergeProjectsWithCloud(savedProjectsRef.current, cloudProjects);
+        const mergedKits = mergeBrandKitsWithCloud(brandKitsRef.current, cloudKits);
+
+        setSavedProjects(mergedProjects);
+        setBrandKits(mergedKits);
+
+        // If cloud holds a newer revision of the active project, apply it cleanly
+        const currentId = activeProjectIdRef.current;
+        const matchingCloud = cloudProjects.find((p) => p.id === currentId);
+        const matchingLocal = savedProjectsRef.current.find((p) => p.id === currentId);
+        if (
+          matchingCloud &&
+          (!matchingLocal ||
+            (Date.parse(matchingCloud.updatedAt) || 0) > (Date.parse(matchingLocal.updatedAt) || 0))
+        ) {
+          const mergedActive = mergedProjects.find((p) => p.id === currentId) || matchingCloud;
+          setActiveProjectName(mergedActive.name);
+          setBriefing(mergedActive.briefing);
+          setCarouselResult(mergedActive.carouselResult);
+          setTypography(mergedActive.typography);
+          setDesignPlan(mergedActive.designPlan);
+          setIsDesignPlanApplied(mergedActive.isDesignPlanApplied);
+          if (typeof mergedActive.designBrief === 'string') setDesignBrief(mergedActive.designBrief);
+          if (mergedActive.designSpecialty) setDesignSpecialty(mergedActive.designSpecialty);
+          if (typeof mergedActive.copySummary === 'string') setCopySummary(mergedActive.copySummary);
+          lastSyncedProjectFingerprintRef.current = computeProjectCloudFingerprint(
+            cloudUid,
+            mergedActive
+          );
+        }
+
+        setCloudSyncState('synced');
+      } catch (err) {
+        if (cancelled) return;
+        console.error('Firebase cloud sync failed:', err);
+        setCloudSyncState('error');
+        setCloudSyncError(
+          'Não foi possível sincronizar com o Firestore agora. Seus dados locais continuam salvos com segurança.'
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, cloudUid, cloudUser, isHydratedFromStorage]);
+
+  // Debounced, quota-efficient Firestore auto-save for the active project (skips no-op writes)
+  useEffect(() => {
+    if (!authReady || !isHydratedFromStorage || !cloudUid) return;
+    if (cloudProfileReadyUidRef.current !== cloudUid) return;
+
+    const timer = window.setTimeout(() => {
+      const activeProjectRecord = buildCurrentProjectRecord();
+      const fingerprint = computeProjectCloudFingerprint(cloudUid, activeProjectRecord);
+      if (fingerprint === lastSyncedProjectFingerprintRef.current) {
+        return;
+      }
+
+      setCloudSyncState('syncing');
+      saveProjectToCloud(cloudUid, activeProjectRecord, knownCloudProjectIdsRef.current)
+        .then(() => {
+          lastSyncedProjectFingerprintRef.current = fingerprint;
+          setCloudSyncState('synced');
+          setCloudSyncError(null);
+        })
+        .catch((err) => {
+          console.error('Debounced cloud project save failed:', err);
+          setCloudSyncState('error');
+          setCloudSyncError('Falha temporária ao salvar projeto na nuvem. Cópia local mantida.');
+        });
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [authReady, buildCurrentProjectRecord, cloudUid, isHydratedFromStorage]);
 
   // Global Keyboard Shortcuts: Undo/Redo & Slide Navigation in Studio
   useEffect(() => {
@@ -1089,7 +1243,7 @@ export default function App() {
     [carouselResult.slides, recordUndoSnapshot]
   );
 
-  // Projects Library, Brand Kits & JSON Backup Handlers (Phase 3)
+  // Projects Library, Brand Kits & JSON Backup Handlers (Phase 3 + Firebase Cloud Sync)
   const handleSaveProjectSnapshot = useCallback(() => {
     const snap = buildCurrentProjectRecord();
     setActiveProjectName(snap.name);
@@ -1098,8 +1252,22 @@ export default function App() {
       return exists ? prev.map((p) => (p.id === snap.id ? snap : p)) : [snap, ...prev];
     });
     setLastSavedAt(formatTimeNow());
-    setStatusBanner(`Projeto "${snap.name}" salvo na biblioteca local!`);
-  }, [buildCurrentProjectRecord]);
+    if (cloudUid && cloudProfileReadyUidRef.current === cloudUid) {
+      setCloudSyncState('syncing');
+      saveProjectToCloud(cloudUid, snap, knownCloudProjectIdsRef.current)
+        .then(() => {
+          lastSyncedProjectFingerprintRef.current = computeProjectCloudFingerprint(cloudUid, snap);
+          setCloudSyncState('synced');
+          setCloudSyncError(null);
+        })
+        .catch(() => {
+          setCloudSyncState('error');
+        });
+      setStatusBanner(`Projeto "${snap.name}" salvo localmente e na nuvem Firebase!`);
+    } else {
+      setStatusBanner(`Projeto "${snap.name}" salvo na biblioteca local!`);
+    }
+  }, [buildCurrentProjectRecord, cloudUid]);
 
   const handleCreateNewProject = useCallback(() => {
     recordUndoSnapshot();
@@ -1126,8 +1294,19 @@ export default function App() {
     setIsDesignPlanApplied(false);
     setDecisionReport(null);
     setActiveStep('briefing');
+    if (cloudUid && cloudProfileReadyUidRef.current === cloudUid) {
+      saveProjectToCloud(cloudUid, newProj, knownCloudProjectIdsRef.current)
+        .then(() => {
+          lastSyncedProjectFingerprintRef.current = computeProjectCloudFingerprint(
+            cloudUid,
+            newProj
+          );
+          setCloudSyncState('synced');
+        })
+        .catch(() => setCloudSyncState('error'));
+    }
     setStatusBanner(`"${freshName}" criado! Comece preenchendo o Briefing.`);
-  }, [recordUndoSnapshot, savedProjects.length]);
+  }, [cloudUid, recordUndoSnapshot, savedProjects.length]);
 
   const handleDuplicateProject = useCallback(
     (projectId: string) => {
@@ -1141,9 +1320,14 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
       setSavedProjects((prev) => [cloned, ...prev]);
+      if (cloudUid && cloudProfileReadyUidRef.current === cloudUid) {
+        saveProjectToCloud(cloudUid, cloned, knownCloudProjectIdsRef.current).catch(() =>
+          setCloudSyncState('error')
+        );
+      }
       setStatusBanner(`Projeto "${cloned.name}" duplicado na biblioteca.`);
     },
-    [savedProjects]
+    [cloudUid, savedProjects]
   );
 
   const handleLoadProject = useCallback(
@@ -1181,9 +1365,14 @@ export default function App() {
         setDesignPlan(nextProj.designPlan);
         setIsDesignPlanApplied(nextProj.isDesignPlanApplied);
       }
-      setStatusBanner('Projeto removido da biblioteca local.');
+      if (cloudUid && cloudProfileReadyUidRef.current === cloudUid) {
+        deleteProjectFromCloud(cloudUid, projectId, knownCloudProjectIdsRef.current).catch(() =>
+          setCloudSyncState('error')
+        );
+      }
+      setStatusBanner('Projeto removido da biblioteca.');
     },
-    [activeProjectId, savedProjects]
+    [activeProjectId, cloudUid, savedProjects]
   );
 
   const handleSaveCurrentBrandKit = useCallback(
@@ -1200,9 +1389,14 @@ export default function App() {
         defaultPlacement: carouselResult.slides[0]?.textPlacement,
       };
       setBrandKits((prev) => [newKit, ...prev]);
+      if (cloudUid && cloudProfileReadyUidRef.current === cloudUid) {
+        saveBrandKitToCloud(cloudUid, newKit, knownCloudKitIdsRef.current)
+          .then(() => setCloudSyncState('synced'))
+          .catch(() => setCloudSyncState('error'));
+      }
       setStatusBanner(`Kit de Marca "${kitName}" salvo para reutilização em 1 clique!`);
     },
-    [briefing, carouselResult.slides, typography]
+    [briefing, carouselResult.slides, cloudUid, typography]
   );
 
   const handleApplyBrandKit = useCallback(
@@ -1227,10 +1421,64 @@ export default function App() {
     [recordUndoSnapshot]
   );
 
-  const handleDeleteBrandKit = useCallback((kitId: string) => {
-    setBrandKits((prev) => prev.filter((k) => k.id !== kitId));
-    setStatusBanner('Kit de Marca removido.');
-  }, []);
+  const handleDeleteBrandKit = useCallback(
+    (kitId: string) => {
+      setBrandKits((prev) => prev.filter((k) => k.id !== kitId));
+      if (cloudUid && cloudProfileReadyUidRef.current === cloudUid) {
+        deleteBrandKitFromCloud(cloudUid, kitId, knownCloudKitIdsRef.current).catch(() =>
+          setCloudSyncState('error')
+        );
+      }
+      setStatusBanner('Kit de Marca removido.');
+    },
+    [cloudUid]
+  );
+
+  const handleGoogleSignIn = useCallback(async () => {
+    const signedUser = await signInWithGoogle();
+    if (signedUser) {
+      setStatusBanner(
+        `Conectado como ${signedUser.displayName || signedUser.email || 'Conta Google'}. Sincronizando nuvem...`
+      );
+    }
+  }, [signInWithGoogle]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    await signOutUser();
+    setStatusBanner('Sessão Google encerrada. Seus projetos continuam salvos localmente.');
+  }, [signOutUser]);
+
+  const handleSyncNowToCloud = useCallback(async () => {
+    if (!cloudUser || !cloudUid) return;
+    setCloudSyncState('syncing');
+    setCloudSyncError(null);
+    try {
+      await ensureUserProfile(cloudUser);
+      cloudProfileReadyUidRef.current = cloudUid;
+
+      const activeRecord = buildCurrentProjectRecord();
+      const allLocalProjects = savedProjects.some((p) => p.id === activeRecord.id)
+        ? savedProjects.map((p) => (p.id === activeRecord.id ? activeRecord : p))
+        : [activeRecord, ...savedProjects];
+
+      for (const proj of allLocalProjects.slice(0, 25)) {
+        await saveProjectToCloud(cloudUid, proj, knownCloudProjectIdsRef.current);
+      }
+      for (const kit of brandKits.slice(0, 25)) {
+        await saveBrandKitToCloud(cloudUid, kit, knownCloudKitIdsRef.current);
+      }
+      lastSyncedProjectFingerprintRef.current = computeProjectCloudFingerprint(
+        cloudUid,
+        activeRecord
+      );
+      setCloudSyncState('synced');
+      setStatusBanner('Projetos e Kits de Marca sincronizados na nuvem Firebase!');
+    } catch (err) {
+      console.error('Manual cloud sync failed:', err);
+      setCloudSyncState('error');
+      setCloudSyncError('Não foi possível concluir a sincronização agora. Tente novamente.');
+    }
+  }, [brandKits, buildCurrentProjectRecord, cloudUid, cloudUser, savedProjects]);
 
   const handleExportBackupJson = useCallback(() => {
     const activeProject = buildCurrentProjectRecord();
@@ -2315,6 +2563,38 @@ export default function App() {
               <FolderKanban className="w-3.5 h-3.5 text-amber-400" />
               <span className="hidden sm:inline">Projetos</span>
             </button>
+
+            {/* Firebase Google Sign-In / Cloud Account Button */}
+            {cloudUser ? (
+              <button
+                type="button"
+                onClick={() => setIsProjectsModalOpen(true)}
+                data-testid="header-cloud-account"
+                title={`Conectado na nuvem Firebase como ${cloudUser.displayName || cloudUser.email || 'Conta Google'}`}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium bg-slate-900 text-emerald-300 border border-emerald-500/40 hover:bg-slate-800 cursor-pointer whitespace-nowrap max-w-[160px]"
+              >
+                <Cloud
+                  className={`w-3.5 h-3.5 shrink-0 ${cloudSyncState === 'syncing' ? 'animate-pulse text-amber-300' : 'text-emerald-400'}`}
+                />
+                <span className="hidden md:inline truncate">
+                  {cloudUser.displayName?.split(' ')[0] || 'Nuvem'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={handleGoogleSignIn}
+                data-testid="header-google-signin"
+                title="Entrar com Google para sincronizar projetos na nuvem"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium bg-slate-900 text-slate-200 border border-slate-800 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="hidden md:inline">
+                  {isSigningIn ? 'Entrando...' : 'Entrar com Google'}
+                </span>
+              </button>
+            )}
 
             {/* Voice Mentor Drawer Trigger */}
             <button
@@ -3450,6 +3730,14 @@ export default function App() {
         onExportBackupJson={handleExportBackupJson}
         onImportBackupJson={handleImportBackupJson}
         onResetWorkspaceToDefault={handleResetWorkspaceToDefault}
+        cloudUser={cloudUser}
+        isSigningIn={isSigningIn}
+        authError={authError}
+        cloudSyncState={cloudSyncState}
+        cloudSyncError={cloudSyncError}
+        onSignInWithGoogle={handleGoogleSignIn}
+        onSignOut={handleGoogleSignOut}
+        onSyncNowToCloud={handleSyncNowToCloud}
       />
     </div>
   );

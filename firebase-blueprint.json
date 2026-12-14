@@ -1,0 +1,238 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile for Carrossel IA cloud synchronization.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name shown in the studio account badge."
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional Google profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": ["uid", "displayName", "photoUrl", "createdAt", "updatedAt"]
+    },
+    "CarouselProject": {
+      "title": "CarouselProject",
+      "description": "Cloud-synced carousel project snapshot excluding heavy base64 images.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Project document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable owner UID matching the parent user document."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Human-readable carousel project title."
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "ISO-8601 client timestamp string for display."
+        },
+        "briefing": {
+          "type": "object",
+          "description": "Structured carousel strategic briefing map."
+        },
+        "carouselResult": {
+          "type": "object",
+          "description": "Generated slides (2-12), caption, and hashtags (<=30) map."
+        },
+        "typography": {
+          "type": "object",
+          "description": "Typography, Google Fonts pairing, hierarchy, and tonality map."
+        },
+        "designPlan": {
+          "type": "object",
+          "description": "Optional Design Copilot art direction plan map or null."
+        },
+        "isDesignPlanApplied": {
+          "type": "boolean",
+          "description": "Whether the Design Copilot plan is actively applied to slides."
+        },
+        "designBrief": {
+          "type": "string",
+          "maxLength": 1200,
+          "description": "Optional extra creative direction prompt."
+        },
+        "designSpecialty": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Selected Design Copilot specialty focus."
+        },
+        "copySummary": {
+          "type": "string",
+          "maxLength": 2500,
+          "description": "Optional draft summary for the Copy Copilot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent update."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "updatedAtIso",
+        "briefing",
+        "carouselResult",
+        "typography",
+        "designPlan",
+        "isDesignPlanApplied",
+        "designBrief",
+        "designSpecialty",
+        "copySummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BrandKit": {
+      "title": "BrandKit",
+      "description": "Reusable visual identity kit (palette, Google Fonts, handle, placement).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Brand kit document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable owner UID matching the parent user document."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Brand kit preset name."
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "ISO-8601 creation date string."
+        },
+        "profileHandle": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Social handle or website."
+        },
+        "visualStyle": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Visual style preset ID."
+        },
+        "paletteId": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Protected color palette ID."
+        },
+        "customColors": {
+          "type": "object",
+          "description": "Hex color map (bg, text, accent)."
+        },
+        "typography": {
+          "type": "object",
+          "description": "Typography settings map."
+        },
+        "defaultPlacement": {
+          "type": "object",
+          "description": "Optional default slide text placement map or null."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent update."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "createdAtIso",
+        "profileHandle",
+        "visualStyle",
+        "paletteId",
+        "customColors",
+        "typography",
+        "defaultPlacement",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private owner-only user profile document serving as the Master Gate parent."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/CarouselProject"
+      },
+      "description": "User-owned carousel projects synchronized across devices."
+    },
+    "/users/{userId}/brandKits/{kitId}": {
+      "schema": {
+        "$ref": "#/entities/BrandKit"
+      },
+      "description": "User-owned reusable Brand Kit presets."
+    }
+  }
+}

@@ -12,7 +12,13 @@ import {
   HardDrive,
   RotateCcw,
   Share2,
+  Cloud,
+  CloudOff,
+  LogIn,
+  LogOut,
+  RefreshCw,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type {
   BrandKitPreset,
   SavedCarouselProject,
@@ -40,6 +46,14 @@ interface ProjectsAndBackupModalProps {
   onExportBackupJson: () => void;
   onImportBackupJson: (file: File) => void;
   onResetWorkspaceToDefault: () => void;
+  cloudUser?: User | null;
+  isSigningIn?: boolean;
+  authError?: string | null;
+  cloudSyncState?: 'idle' | 'syncing' | 'synced' | 'error';
+  cloudSyncError?: string | null;
+  onSignInWithGoogle?: () => void;
+  onSignOut?: () => void;
+  onSyncNowToCloud?: () => void;
 }
 
 export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
@@ -63,6 +77,14 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
   onExportBackupJson,
   onImportBackupJson,
   onResetWorkspaceToDefault,
+  cloudUser = null,
+  isSigningIn = false,
+  authError = null,
+  cloudSyncState = 'idle',
+  cloudSyncError = null,
+  onSignInWithGoogle,
+  onSignOut,
+  onSyncNowToCloud,
 }) => {
   const [activeTab, setActiveTab] = useState<'projects' | 'brand_kits' | 'backup'>('projects');
   const [newKitName, setNewKitName] = useState('');
@@ -248,6 +270,87 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 pb-safe">
           {activeTab === 'projects' && (
             <div className="space-y-4">
+              {/* Firebase Cloud Sync Panel */}
+              <div
+                data-testid="firebase-cloud-panel"
+                className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {cloudUser ? (
+                      <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <CloudOff className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-100 truncate">
+                        {cloudUser
+                          ? `Nuvem Firebase · ${cloudUser.displayName || cloudUser.email || 'Conta Google'}`
+                          : 'Sincronização na Nuvem (Firebase)'}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        {cloudUser
+                          ? cloudSyncState === 'syncing'
+                            ? 'Sincronizando projetos e kits de marca com o Firestore...'
+                            : cloudSyncState === 'error'
+                            ? 'Atenção: erro parcial de sincronização (cópia local preservada).'
+                            : 'Projetos e Kits de Marca sincronizados entre seus dispositivos.'
+                          : 'Entre com sua conta Google para salvar e acessar seus carrosséis e Kits de Marca em qualquer dispositivo.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!cloudUser ? (
+                      <button
+                        type="button"
+                        disabled={isSigningIn || !onSignInWithGoogle}
+                        onClick={onSignInWithGoogle}
+                        data-testid="modal-google-signin"
+                        className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span>{isSigningIn ? 'Entrando...' : 'Entrar com Google'}</span>
+                      </button>
+                    ) : (
+                      <>
+                        {onSyncNowToCloud && (
+                          <button
+                            type="button"
+                            disabled={cloudSyncState === 'syncing'}
+                            onClick={onSyncNowToCloud}
+                            data-testid="modal-cloud-sync-now"
+                            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-emerald-300 border border-emerald-500/35 hover:bg-slate-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${cloudSyncState === 'syncing' ? 'animate-spin' : ''}`}
+                            />
+                            <span>Sincronizar</span>
+                          </button>
+                        )}
+                        {onSignOut && (
+                          <button
+                            type="button"
+                            onClick={onSignOut}
+                            data-testid="modal-google-signout"
+                            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 hover:text-slate-100 cursor-pointer whitespace-nowrap"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Sair</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {(authError || cloudSyncError) && (
+                  <p className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
+                    {authError || cloudSyncError}
+                  </p>
+                )}
+              </div>
+
               {/* Active Project Rename & Quick Save */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
