@@ -66,13 +66,54 @@ service cloud.firestore {
         && b.slideCount is int && b.slideCount >= 2 && b.slideCount <= 12;
     }
 
+    function isValidSlideMap(s) {
+      return s is map
+        && s.keys().size() <= 14
+        && isValidId(s.id)
+        && s.slideNumber is int && s.slideNumber >= 1 && s.slideNumber <= 12
+        && s.kicker is string && s.kicker.size() <= 140
+        && s.headline is string && s.headline.size() <= 300
+        && s.body is string && s.body.size() <= 800
+        && s.visualPrompt is string && s.visualPrompt.size() <= 500
+        && s.designTip is string && s.designTip.size() <= 350
+        && (!('customImageDataUrl' in s) || s.customImageDataUrl == null);
+    }
+
+    function isValidSlideAt(slides, idx) {
+      return slides.size() <= idx || isValidSlideMap(slides[idx]);
+    }
+
+    function isValidHashtagAt(tags, idx) {
+      return tags.size() <= idx || (tags[idx] is string && tags[idx].size() >= 1 && tags[idx].size() <= 60);
+    }
+
     function isValidCarouselResultMap(c) {
       return c is map
         && c.title is string && c.title.size() <= 400
         && c.caption is string && c.caption.size() <= 3500
         && c.slides is list && c.slides.size() >= 2 && c.slides.size() <= 12 && c.slides[0] is map
+        && isValidSlideAt(c.slides, 0) && isValidSlideAt(c.slides, 1)
+        && isValidSlideAt(c.slides, 2) && isValidSlideAt(c.slides, 3)
+        && isValidSlideAt(c.slides, 4) && isValidSlideAt(c.slides, 5)
+        && isValidSlideAt(c.slides, 6) && isValidSlideAt(c.slides, 7)
+        && isValidSlideAt(c.slides, 8) && isValidSlideAt(c.slides, 9)
+        && isValidSlideAt(c.slides, 10) && isValidSlideAt(c.slides, 11)
         && c.hashtags is list && c.hashtags.size() <= 30
-        && (c.hashtags.size() == 0 || c.hashtags[0] is string);
+        && isValidHashtagAt(c.hashtags, 0) && isValidHashtagAt(c.hashtags, 1)
+        && isValidHashtagAt(c.hashtags, 2) && isValidHashtagAt(c.hashtags, 3)
+        && isValidHashtagAt(c.hashtags, 4) && isValidHashtagAt(c.hashtags, 5)
+        && isValidHashtagAt(c.hashtags, 6) && isValidHashtagAt(c.hashtags, 7)
+        && isValidHashtagAt(c.hashtags, 8) && isValidHashtagAt(c.hashtags, 9)
+        && isValidHashtagAt(c.hashtags, 10) && isValidHashtagAt(c.hashtags, 11)
+        && isValidHashtagAt(c.hashtags, 12) && isValidHashtagAt(c.hashtags, 13)
+        && isValidHashtagAt(c.hashtags, 14) && isValidHashtagAt(c.hashtags, 15)
+        && isValidHashtagAt(c.hashtags, 16) && isValidHashtagAt(c.hashtags, 17)
+        && isValidHashtagAt(c.hashtags, 18) && isValidHashtagAt(c.hashtags, 19)
+        && isValidHashtagAt(c.hashtags, 20) && isValidHashtagAt(c.hashtags, 21)
+        && isValidHashtagAt(c.hashtags, 22) && isValidHashtagAt(c.hashtags, 23)
+        && isValidHashtagAt(c.hashtags, 24) && isValidHashtagAt(c.hashtags, 25)
+        && isValidHashtagAt(c.hashtags, 26) && isValidHashtagAt(c.hashtags, 27)
+        && isValidHashtagAt(c.hashtags, 28) && isValidHashtagAt(c.hashtags, 29);
     }
 
     function isValidCarouselProject(data, userId, projectId) {
@@ -93,7 +134,7 @@ service cloud.firestore {
         && isValidBriefingMap(data.briefing)
         && isValidCarouselResultMap(data.carouselResult)
         && isValidTypographyMap(data.typography)
-        && (data.designPlan == null || data.designPlan is map)
+        && (data.designPlan == null || (data.designPlan is map && data.designPlan.keys().size() <= 30))
         && data.isDesignPlanApplied is bool
         && data.designBrief is string && data.designBrief.size() <= 1200
         && data.designSpecialty is string && data.designSpecialty.size() <= 40
@@ -127,7 +168,7 @@ service cloud.firestore {
         && data.paletteId is string && data.paletteId.size() >= 1 && data.paletteId.size() <= 60
         && isValidCustomColorsMap(data.customColors)
         && isValidTypographyMap(data.typography)
-        && (data.defaultPlacement == null || data.defaultPlacement is map)
+        && (data.defaultPlacement == null || (data.defaultPlacement is map && data.defaultPlacement.keys().size() <= 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

@@ -26,17 +26,28 @@ Navegador (React SPA + IndexedDB)
 
 ## 2. Estrutura do Projeto
 
-- `server.ts` — Servidor HTTP Express, middlewares de segurança, 16 rotas `/api/*`, proxy Gemini e servidor Vite/static SPA.
+- `server.ts` — Servidor HTTP Express, middlewares de segurança, limites de payload por rota (`1 MB` padrão / `15 MB` apenas nas 7 rotas multimodais), 19 rotas `/api/*`, proxy Gemini e servidor Vite/static SPA.
+- `server/routeManifest.ts` — Fonte única de verdade catalogando todas as 19 rotas `/api/*` (5 GET + 14 POST de IA, sendo 7 textuais e 7 multimodais), verificada automaticamente em teste.
+- `server/brandDnaUrlFetcher.ts` — Leitor de URL pública para Brand DNA com validação de faixas privadas IPv4/IPv6 (incluindo IPv4-mapped hexadecimal, NAT64, 6to4 e Teredo), conexão HTTP/HTTPS fixada ao IP público já validado (prevenção de rebinding de DNS), respeito a `robots.txt` e teto de bytes em streaming.
 - `server/firebaseTokenVerifier.ts` — Verificador criptográfico RS256 de Firebase ID Tokens (usando certificados X.509 oficiais do Google, sem exigir IAM) + middlewares `createAttachFirebaseIdentityMiddleware`, `requireAuthenticatedUser`, `requirePermission` e `createAiAccessPolicyMiddleware`.
-- `server/securityMiddleware.ts` — Cabeçalhos de segurança HTTP, CORS estrito por lista de origens, validação timing-safe de `BACKEND_EDGE_TOKEN`, rate limiter em janela deslizante (por UID autenticado ou IP), confinamento de caminho (`safeResolveConfinementPath`) e tratamento global de erros JSON (`globalErrorHandler`).
-- `server/usageTracker.ts` — Controle e monitoramento de consumo diário de IA por UID/IP com limite de memória.
-- `server/securityAndAuth.test.ts` — Suíte de testes unitários e de integração HTTP reais (criptografia RS256, RBAC, edge token, rate limit, CORS, confinamento de arquivos e JSON malformado).
+- `server/securityMiddleware.ts` — Cabeçalhos de segurança HTTP, CORS estrito por lista de origens, validação timing-safe de `BACKEND_EDGE_TOKEN`, rate limiter em janela deslizante (por UID autenticado ou IP), limitador de concorrência em voo (`createConcurrencyLimiter`: teto por usuário/anônimo e global com liberação idempotente e HTTP `429`), confinamento de caminho (`safeResolveConfinementPath`) e tratamento global de erros JSON (`globalErrorHandler`).
+- `server/usageTracker.ts` — Controle e monitoramento de consumo diário de IA por UID/IP com **orçamento ponderado por custo de endpoint e tamanho de entrada** (`ENDPOINT_COST_UNITS`, `getEndpointCostUnits`, `totalCostUnits`, `dailyCostUnitLimit`, `remainingCostUnits`), persistência atômica opcional em disco (`AI_USAGE_STATE_FILE`) e estorno automático (`refundCall`) em requisições rejeitadas com `400`/`413`.
+- `server/securityAndAuth.test.ts` & `server/brandDnaUrlFetcher.test.ts` — Suíte de testes unitários e de integração HTTP reais (criptografia RS256, RBAC, edge token, rate limit, concorrência em voo, orçamento por unidades de custo, CORS, persistência de quota, paridade de rotas, confinamento de arquivos e validação de IP/redirecionamentos no leitor de URL).
+- `src/utils/decisionLogic.ts` & `src/utils/editorialExcellence.ts` — Contrato canônico de avaliação (`EVALUATOR_CONTRACT_VERSION` e `EVALUATION_THRESHOLDS`: ≥ 85% geral e ≥ 80% por slide), distinguindo explicitamente a estimativa heurística local (`deterministic_heuristic_estimate`) da avaliação por rubricas de IA (`model_rubric_estimate`) e aplicando uma regra única para promessas numéricas (1 ideia por slide intermediário + CTA dedicado no último slide).
+- **Sistema Editorial Adaptativo (Fases 1–10, 100% aditivo)**:
+  - `src/utils/editorialInvariants.ts` & `src/utils/editorialFixtures.ts` — Invariantes universais de qualidade separados de critérios opcionais por gênero, detecção de contradições internas (ex.: 10 min vs 15 min) e estatísticas sem fonte, proteção de diff para slides já aprovados e 7 fixtures multi-gênero (incluindo amostra bíblica de 7 slides).
+  - `src/utils/contextualProfileAndMemory.ts` — Perfil de contexto com suposições conservadoras declaradas e Memória da Marca versionada/editável (`carrossel-ia-brand-memory-v1`) usada apenas como contexto consultivo.
+  - `src/utils/factualIntegrity.ts` — Registro de afirmações factuais (números, datas, comparações, superlativos, garantias, causalidade e citações) com status explícito e edição pelo usuário.
+  - `src/utils/adaptiveOrchestrator.ts` — Orquestrador narrativo adaptativo que diagnostica o gênero da pauta, ativa somente os módulos necessários (de 8), jamais impõe framework comercial em temas devocionais/sensíveis e oferece 3 opções sem espremer slides quando a promessa numérica excede os slides intermediários.
+  - `src/utils/visualExportQa.ts` — QA visual e de exportação (dimensões, proporção, área segura, risco de corte, contraste WCAG, escala tipográfica, títulos repetidos, acentos pt-BR e peso estimado), distinguindo verificações programáticas de itens que pedem revisão manual na prévia.
+  - `src/utils/editorialLineAndLearning.ts` — Linha editorial (pilares, backlog/calendário/séries e reaproveitamento cross-channel preservando fontes) e registro cauteloso pós-publicação com métricas manuais e hipóteses revisáveis sem inferência causal automática.
+  - `src/components/AdaptiveEditorialSystemPanel.tsx`, `src/components/UnderstandableAuditOverview.tsx`, `src/components/PublishQaAndLearningPanel.tsx` — Painéis recolhíveis, acessíveis por teclado e responsivos integrados nas etapas `1 · Briefing`, `5 · Auditoria` e `6 · Publicar`.
 - `src/firebase.ts` — Inicialização do Firebase Web SDK conectando ao banco nomeado (`firestoreDatabaseId`), `testConnection()` de inicialização e `handleFirestoreError`.
 - `src/contexts/FirebaseAuthContext.tsx` — Contexto de autenticação (`browserLocalPersistence`, `onIdTokenChanged`, Google Popup, cadastro/login por e-mail e senha, recuperação de senha, reenvio de verificação, renovação de token, logout e exclusão de conta LGPD).
 - `src/utils/apiClient.ts` — Cliente HTTP centralizado (`apiFetch` e `safeParseResponseJson`) que anexa `Authorization: Bearer <token>` automaticamente e realiza 1 tentativa transparente de renovação em caso de `401`.
 - `src/utils/firebaseStudioSync.ts` — Serialização defensiva sincronizada com `firebase-blueprint.json`, remoção de imagens base64 pesadas antes do envio ao Firestore, merge inteligente preservando fotos locais do IndexedDB e `purgeAllUserCloudData` (LGPD).
 - `src/components/AccountAuthModal.tsx` — Modal completo de autenticação, perfil do usuário, validação de sessão no backend (`/api/auth/me`, `/api/usage/me`) e exclusão definitiva de conta (LGPD).
-- `firestore.rules` & `firebase-blueprint.json` — Regras de segurança endurecidas (Eight Pillars) validadas por `@firebase/eslint-plugin-security-rules` e `firestore.rules.test.ts`.
+- `firestore.rules` & `firebase-blueprint.json` — Regras de segurança endurecidas (Eight Pillars) com validação individual dos elementos de `slides` (0..11) e `hashtags` (0..29), auditadas por `@firebase/eslint-plugin-security-rules` (`npm run lint:rules`) e verificação estática/serialização em `firestore.rules.test.ts`.
 
 ---
 
@@ -61,38 +72,43 @@ Navegador (React SPA + IndexedDB)
 2. Permissões (`StudioPermission`) derivadas no servidor:
    - `verified_creator` (`email_verified == true`): `ai:generate`, `account:read`, `account:manage`, `usage:read`, `package:download`.
    - `creator` (e-mail ainda não verificado): `ai:generate`, `account:read`, `usage:read`.
-3. Política configurável para rotas de IA: defina `REQUIRE_AUTH_FOR_AI=true` nos secrets do servidor para exigir login obrigatório em todas as 11 rotas de IA (em modo preview local, `false` preserva o teste imediato sem bloquear o usuário anônimo, mantendo rate limit mais restrito para anônimos).
+3. Política configurável para rotas de IA: defina `REQUIRE_AUTH_FOR_AI=true` nos secrets do servidor para exigir login obrigatório em todas as **14 rotas de IA** listadas em `server/routeManifest.ts` (em modo preview local, `false` preserva o teste imediato sem bloquear o usuário anônimo, mantendo rate limit mais restrito para anônimos).
 
 ---
 
-## 4. Inventário Atualizado de Endpoints (`/api/*`)
+## 4. Inventário Atualizado de Endpoints (19 Rotas `/api/*`)
 
-| Endpoint | Método | Classificação | Proteções Aplicadas |
-|---|---|---|---|
-| `/api/health` | `GET` | Público (health probe) | Security headers, sem exposição de segredos |
-| `/api/fonts/google-catalog` | `GET` | Público (catálogo de fontes) | Security headers, CORS estrito |
-| `/api/auth/me` | `GET` | Protegido (Auth + RBAC `account:read`) | Edge token (se ativo), RS256 Bearer, `requireAuthenticatedUser` |
-| `/api/usage/me` | `GET` | Protegido (Auth + RBAC `usage:read`) | Edge token (se ativo), RS256 Bearer, `requireAuthenticatedUser` |
-| `/api/download/app-package` | `GET` | Protegido por Rate Limit & Confinamento | Allowlist fixa (`build`/`source`), `safeResolveConfinementPath`, rate limit |
-| `/api/copilot/suggest` | `POST` | IA (Política Auth + Rate Limit + Quota) | CORS, Edge token, RS256, `aiAccessPolicy`, rate limit, usage tracker |
-| `/api/briefing/strategy-presets` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/copilot/ask` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/copilot/tts` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/carousel/generate` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/typography/suggest` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/typography/suggest-body` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/carousel/evaluate` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/carousel/optimize` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/copy/generate` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
-| `/api/design/generate` | `POST` | IA (Política Auth + Rate Limit + Quota) | Idem |
+Fonte única: `server/routeManifest.ts` (5 GET + 14 POST de IA).
+
+| Endpoint | Método | Limite JSON | Classificação | Proteções Aplicadas |
+|---|---|---|---|---|
+| `/api/health` | `GET` | — | Público (liveness mínimo) | Security headers, sem flags internas nem segredos |
+| `/api/fonts/google-catalog` | `GET` | — | Público (catálogo de fontes) | Security headers, CORS estrito |
+| `/api/auth/me` | `GET` | — | Protegido (Auth + RBAC `account:read`) | Edge token (se ativo), RS256 Bearer, `requireAuthenticatedUser` |
+| `/api/usage/me` | `GET` | — | Protegido (Auth + RBAC `usage:read`) | Edge token (se ativo), RS256 Bearer, `requireAuthenticatedUser` |
+| `/api/download/app-package` | `GET` | — | Protegido por Rate Limit & Confinamento | Allowlist fixa (`build`/`source`), `safeResolveConfinementPath`, rate limit |
+| `/api/copilot/suggest` | `POST` | `1 MB` | IA Texto (Política Auth + Rate Limit + Quota) | CORS, Edge token, RS256, `aiAccessPolicy`, rate limit, usage tracker |
+| `/api/briefing/strategy-presets` | `POST` | `1 MB` | IA Texto | Idem |
+| `/api/copilot/ask` | `POST` | `1 MB` | IA Texto | Idem |
+| `/api/copilot/tts` | `POST` | `1 MB` | IA Áudio/TTS | Idem + cache limitado em memória |
+| `/api/typography/suggest` | `POST` | `1 MB` | IA Texto | Idem |
+| `/api/typography/suggest-body` | `POST` | `1 MB` | IA Texto | Idem |
+| `/api/copy/generate` | `POST` | `1 MB` | IA Texto | Idem |
+| `/api/carousel/generate` | `POST` | `15 MB` | IA Multimodal | Idem + geração e refinamento calibrado |
+| `/api/carousel/evaluate` | `POST` | `15 MB` | IA Multimodal | Idem + Decisions API (Marketing 4.0) |
+| `/api/carousel/optimize` | `POST` | `15 MB` | IA Multimodal | Idem + ciclos de refinamento e comparativo |
+| `/api/carousel/polish-slide` | `POST` | `15 MB` | IA Multimodal | Idem + polimento cirúrgico de 1 slide |
+| `/api/carousel/polish-slides-batch` | `POST` | `15 MB` | IA Multimodal | Idem + polimento em lote de slides `< 80%` |
+| `/api/design/generate` | `POST` | `15 MB` | IA Multimodal | Idem + direção de arte e layout |
+| `/api/brand-dna/analyze` | `POST` | `15 MB` | IA Multimodal | Idem + leitor de URL com IP fixado e análise de referências |
 
 ---
 
 ## 5. Modelo de Dados (Firestore) e Persistência Híbrida
 
 - **`/users/{userId}` (`UserProfile`)**: Documento pai (Master Gate). Leitura (`get`) restrita ao dono, `list` bloqueado (anti-enumeração PII), criação/atualização exigem `email_verified == true`, exclusão permitida apenas ao próprio titular verificado (LGPD).
-- **`/users/{userId}/projects/{projectId}` (`CarouselProject`)**: Projetos de carrossel com validação estrita de schema, `ownerId` imutável, arrays limitados (`slides` 2..12, `hashtags` ≤ 30) e remoção automática de blobs base64 antes do envio ao Firestore.
-- **`/users/{userId}/brandKits/{kitId}` (`BrandKit`)**: Kits de identidade visual sincronizados com validação estrita de cores e tipografia.
+- **`/users/{userId}/projects/{projectId}` (`CarouselProject`)**: Projetos de carrossel com validação estrita de schema, `ownerId` imutável, validação elemento a elemento de todos os `slides` (índices `0..11`, bloqueando `customImageDataUrl` não nulo) e `hashtags` (`0..29`), além de teto de chaves em `designPlan` (≤ 30) e remoção automática de blobs base64 antes do envio ao Firestore.
+- **`/users/{userId}/brandKits/{kitId}` (`BrandKit`)**: Kits de identidade visual sincronizados com validação estrita de cores, tipografia e teto de chaves em `defaultPlacement` (≤ 20).
 - **Camada Local (`IndexedDB` / `localStorage`)**: Continua preservando fotos locais em alta resolução e garantindo funcionamento imediato mesmo sem login ou offline.
 
 ---
@@ -130,7 +146,9 @@ Configure apenas via painel **Settings → Secrets** ou secrets do provedor de h
 - `APP_URL` — URL pública da aplicação (usada também na lista de origens CORS).
 - `BACKEND_EDGE_TOKEN` — (Opcional) Segredo compartilhado entre Cloudflare Worker e Express.
 - `ALLOWED_ORIGINS` — (Opcional) Origens HTTPS extras separadas por vírgula para CORS estrito.
-- `REQUIRE_AUTH_FOR_AI` — (Opcional) `true` para exigir Firebase Auth em todas as rotas de IA.
+- `REQUIRE_AUTH_FOR_AI` — (Opcional) `true` para exigir Firebase Auth em todas as 14 rotas de IA.
+- `AI_DAILY_LIMIT_AUTHENTICATED` / `AI_DAILY_LIMIT_ANONYMOUS` — (Opcional) Limites diários de chamadas de IA por janela UTC.
+- `AI_USAGE_STATE_FILE` — (Opcional) Caminho gravável de arquivo JSON para persistir contadores diários de quota entre reinicializações.
 
 ---
 
@@ -144,17 +162,19 @@ npm install
 npm run dev
 
 # Verificação de tipos e build de produção
-npm run lint
+npm run typecheck
 npm run build
 
-# Auditoria das regras Firestore
-npx eslint firestore.rules
+# Auditoria estática das regras Firestore (ESLint security-rules)
+npm run lint:rules
 
-# Suíte completa de testes unitários e de integração
-npx tsx --test firestore.rules.test.ts server/securityAndAuth.test.ts src/utils/*.test.ts
+# Suíte de testes unitários, integração HTTP local e verificação estática de regras/serialização
+npm run test:unit
 ```
+
+> **Nota de transparência sobre testes das regras Firestore:** `firestore.rules.test.ts` executa análise estática das cláusulas de `firestore.rules` combinada com validação dos serializadores de cliente (`firebaseStudioSync.ts`). Para validação dinâmica contra o motor real de regras em ambiente local, recomenda-se complementar em CI/local com a **Firebase Local Emulator Suite** (`@firebase/rules-unit-testing`).
 
 ### Procedimentos de Recuperação
 - **Falha de interface**: `StudioErrorBoundary` exibe recuperação em 1 clique sem perder o rascunho salvo no IndexedDB.
 - **Backup/Restauração**: Use **Projetos → Backup & Recuperação → Baixar/Restaurar Backup (.JSON)** para portabilidade total entre navegadores e dispositivos.
-- **Regras Firestore**: Revalide com `npx eslint firestore.rules` e reimplante após qualquer ajuste de schema.
+- **Regras Firestore**: Revalide com `npm run lint:rules` e reimplante após qualquer ajuste de schema.

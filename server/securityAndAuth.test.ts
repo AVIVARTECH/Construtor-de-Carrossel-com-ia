@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 
@@ -16,13 +18,19 @@ import {
 } from './firebaseTokenVerifier.ts';
 import {
   applySecurityHeaders,
+  createConcurrencyLimiter,
   createCorsMiddleware,
   createEdgeTokenMiddleware,
   createRateLimiter,
   globalErrorHandler,
   safeResolveConfinementPath,
 } from './securityMiddleware.ts';
-import { AiUsageTracker } from './usageTracker.ts';
+import { AiUsageTracker, getEndpointCostUnits } from './usageTracker.ts';
+import {
+  AI_ENDPOINT_PATHS,
+  API_ROUTE_MANIFEST,
+  MULTIMODAL_AI_PATHS,
+} from './routeManifest.ts';
 
 const TEST_PROJECT_ID = 'maestro-test-project';
 const TEST_KID = 'test-key-1';
@@ -355,5 +363,114 @@ test('HTTP Integration: Auth, RBAC, Cloudflare Edge Token, Rate Limiting, Usage 
     );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('AiUsageTracker persists daily counters atomically to disk and supports refundCall on rejected 400 requests', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-usage-test-'));
+  const statePath = path.join(tmpDir, 'usage-state.json');
+  try {
+    const trackerA = new AiUsageTracker({
+      authenticatedDailyLimit: 10,
+      anonymousDailyLimit: 3,
+      storageFilePath: statePath,
+    });
+
+    const first = trackerA.recordCall('uid:user_persist', '/api/carousel/generate', true);
+    assert.equal(first.allowed, true);
+    assert.equal(first.snapshot.totalCalls, 1);
+
+    const second = trackerA.recordCall('uid:user_persist', '/api/copilot/ask', true);
+    assert.equal(second.snapshot.totalCalls, 2);
+
+    // Refund the second call (simulating a 400 validation failure)
+    trackerA.refundCall('uid:user_persist', '/api/copilot/ask');
+    assert.equal(trackerA.getSnapshot('uid:user_persist', true).totalCalls, 1);
+
+    // Simulate process restart by constructing a new tracker pointed at the same file
+    const trackerB = new AiUsageTracker({
+      authenticatedDailyLimit: 10,
+      anonymousDailyLimit: 3,
+      storageFilePath: statePath,
+    });
+    const restored = trackerB.getSnapshot('uid:user_persist', true);
+    assert.equal(restored.totalCalls, 1);
+    assert.equal(restored.byEndpoint['/api/carousel/generate'], 1);
+    assert.equal(restored.byEndpoint['/api/copilot/ask'], undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('API_ROUTE_MANIFEST stays synchronized with every /api/* handler in server.ts', () => {
+  const serverCode = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.equal(API_ROUTE_MANIFEST.length, 19);
+  assert.equal(AI_ENDPOINT_PATHS.length, 14);
+  assert.equal(MULTIMODAL_AI_PATHS.length, 7);
+
+  for (const route of API_ROUTE_MANIFEST) {
+    const methodLower = route.method.toLowerCase();
+    const pattern = new RegExp(`app\\.${methodLower}\\(\\s*['"]${route.path.replace(/\//g, '\\/')}['"]`);
+    assert.ok(
+      pattern.test(serverCode),
+      `Route ${route.method} ${route.path} declared in routeManifest.ts was not found in server.ts`
+    );
+  }
+});
+
+test('Phase 10: weighted cost units cap heavy AI routes and concurrency limiter blocks excessive parallel bursts cleanly', async () => {
+  assert.ok(getEndpointCostUnits('/api/carousel/optimize') > getEndpointCostUnits('/api/copilot/suggest'));
+  assert.ok(getEndpointCostUnits('/api/copilot/ask', 90_000) > getEndpointCostUnits('/api/copilot/ask', 500));
+
+  const tracker = new AiUsageTracker({
+    authenticatedDailyLimit: 50,
+    authenticatedDailyCostUnitLimit: 8,
+  });
+  const r1 = tracker.recordCall('uid:cost_user', '/api/carousel/optimize', true); // 5 units
+  assert.equal(r1.allowed, true);
+  assert.equal(r1.snapshot.totalCostUnits, 5);
+  // Second optimize (5 + 5 = 10 > 8) must be blocked by cost-unit budget even though totalCalls < 50
+  const r2 = tracker.recordCall('uid:cost_user', '/api/carousel/optimize', true);
+  assert.equal(r2.allowed, false);
+  // Lightweight call (1 unit, 5 + 1 = 6 <= 8) still succeeds
+  const r3 = tracker.recordCall('uid:cost_user', '/api/copilot/suggest', true);
+  assert.equal(r3.allowed, true);
+
+  // Concurrency limiter HTTP integration test
+  const app = express();
+  app.use(
+    '/api/slow',
+    createConcurrencyLimiter({
+      maxPerSubjectAuthenticated: 1,
+      maxPerSubjectAnonymous: 1,
+      maxGlobalInFlight: 5,
+    })
+  );
+  let releaseFirst!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    app.get('/api/slow', async (_req, res) => {
+      resolve();
+      await new Promise<void>((r) => {
+        releaseFirst = r;
+      });
+      res.json({ ok: true });
+    });
+  });
+
+  const srv = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = (srv.address() as { port: number }).port;
+  try {
+    const req1Promise = httpRequest(port, 'GET', '/api/slow');
+    await firstStarted;
+    const req2 = await httpRequest(port, 'GET', '/api/slow');
+    assert.equal(req2.status, 429);
+    assert.equal(req2.json?.code, 'CONCURRENCY_LIMIT_EXCEEDED');
+    releaseFirst();
+    const req1 = await req1Promise;
+    assert.equal(req1.status, 200);
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 });

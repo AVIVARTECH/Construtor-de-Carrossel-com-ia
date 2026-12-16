@@ -219,4 +219,54 @@ test('Global Google Fonts integration: parses full Google metadata safely, prote
   assert.ok(Boolean(luxuryPairs[0].kerningNote));
 });
 
+test('evaluateHeadingContrastAtOpacity tests WCAG compliance accurately across heading colors and background opacity', async () => {
+  const { blendHexWithOpacity, evaluateHeadingContrastAtOpacity } = await import('./typographyLogic');
+
+  assert.equal(blendHexWithOpacity('#000000', 1, '#FFFFFF').toUpperCase(), '#000000');
+  assert.equal(blendHexWithOpacity('#000000', 0, '#FFFFFF').toUpperCase(), '#FFFFFF');
+
+  const highOpacity = evaluateHeadingContrastAtOpacity({
+    headingHex: '#FFFFFF',
+    backgroundHex: '#0F172A',
+    opacity: 0.9,
+  });
+  assert.equal(highOpacity.passAAA, true);
+  assert.equal(highOpacity.passAANormal, true);
+  assert.equal(highOpacity.passAALarge, true);
+  assert.ok(highOpacity.ratio >= 10);
+
+  const lowOpacity = evaluateHeadingContrastAtOpacity({
+    headingHex: '#FFFFFF',
+    backgroundHex: '#0F172A',
+    opacity: 0.25,
+  });
+  assert.ok(lowOpacity.ratio < highOpacity.ratio, 'Lower dark scrim opacity over bright photo underlay reduces contrast');
+  assert.equal(lowOpacity.passAAA, false);
+});
+
+test('CURATED_HEADLINE_FONT_PRESETS cycle and apply headline font settings cleanly while preserving body font', async () => {
+  const {
+    CURATED_HEADLINE_FONT_PRESETS,
+    DEFAULT_TYPOGRAPHY_SETTINGS,
+    applyCuratedHeadlineFontPreset,
+    getNextCuratedHeadlineFontPreset,
+  } = await import('./typographyLogic');
+
+  assert.equal(CURATED_HEADLINE_FONT_PRESETS.length, 6);
+  const catalogSet = new Set(GOOGLE_FONTS_CATALOG.map((f) => f.family));
+  for (const preset of CURATED_HEADLINE_FONT_PRESETS) {
+    assert.ok(catalogSet.has(preset.headingFont), `Preset font missing from catalog: ${preset.headingFont}`);
+  }
+
+  const nextFromDefault = getNextCuratedHeadlineFontPreset(DEFAULT_TYPOGRAPHY_SETTINGS.headingFont);
+  assert.notEqual(nextFromDefault.headingFont, DEFAULT_TYPOGRAPHY_SETTINGS.headingFont);
+
+  const applied = applyCuratedHeadlineFontPreset(DEFAULT_TYPOGRAPHY_SETTINGS, nextFromDefault);
+  assert.equal(applied.headingFont, nextFromDefault.headingFont);
+  assert.equal(applied.headingWeight, nextFromDefault.headingWeight);
+  assert.equal(applied.headingSizeScale, nextFromDefault.headingSizeScale);
+  assert.equal(applied.bodyFont, DEFAULT_TYPOGRAPHY_SETTINGS.bodyFont, 'Body font must remain preserved');
+});
+
+
 

@@ -47,24 +47,30 @@ import {
   type ScriptModelId,
   type VisualStyleId,
 } from './utils/carouselLogic';
+import type { SlideQrCodeConfig } from './utils/qrCodeLogic';
 import { FieldCopilotTrigger } from './components/FieldCopilotTrigger';
 import { CanvasSlideRenderer } from './components/CanvasSlideRenderer';
 import { TypographyStudioPanel } from './components/TypographyStudioPanel';
 import { CarouselDecisionAuditPanel } from './components/CarouselDecisionAuditPanel';
 import { CopyCopilotPanel } from './components/CopyCopilotPanel';
 import { DesignCopilotPanel } from './components/DesignCopilotPanel';
+import { BrandDnaPanel } from './components/BrandDnaPanel';
 import { SocialShareExportPanel } from './components/SocialShareExportPanel';
 import { EditorialStepperBar } from './components/EditorialStepperBar';
 import { VoiceMentorDrawer } from './components/VoiceMentorDrawer';
 import { FloatingToast } from './components/FloatingToast';
 import { ProjectsAndBackupModal } from './components/ProjectsAndBackupModal';
 import { AccountAuthModal } from './components/AccountAuthModal';
+import { StudioErrorBoundary } from './components/ErrorBoundary';
 import { apiFetch } from './utils/apiClient';
 import {
   SlideStudioWorkspace,
   type StudioViewMode,
 } from './components/SlideStudioWorkspace';
 import { StrategicPresetField } from './components/StrategicPresetField';
+import { BriefingGuidedTour } from './components/BriefingGuidedTour';
+import { AdaptiveEditorialSystemPanel } from './components/AdaptiveEditorialSystemPanel';
+import { applyGuidedExampleToBriefing } from './utils/briefingTourLogic';
 import {
   buildContextualStrategyPresets,
   buildThemeSignature,
@@ -76,11 +82,36 @@ import {
   buildGoogleFontsUrl,
   buildFallbackTypographySuggestions,
   buildFallbackBodyTypographySuggestions,
+  getContrastRatio,
   type BodyTypographySuggestion,
   type FontPairingSuggestion,
   type TypographySettings,
 } from './utils/typographyLogic';
-import type { CarouselDecisionReport } from './utils/decisionLogic';
+import type { BrandDnaProfile } from './utils/brandDnaSchema';
+import {
+  buildBrandDnaArtApplication,
+  buildBrandDnaCopilotContext,
+  suggestHighContrastTextForBg,
+  type BrandDnaCustomPalette,
+  type BrandDnaRollbackSnapshot,
+  type BrandDnaWcagAlert,
+} from './utils/brandDnaApplication';
+import {
+  createSavedBrandDnaRecord,
+  deleteSavedBrandDna,
+  loadSavedBrandDnas,
+  mergeImportedBrandDnas,
+  saveSavedBrandDnas,
+  upsertSavedBrandDna,
+  type SavedBrandDnaRecord,
+} from './utils/brandDnaStorage';
+import {
+  GOLDEN_RULE_MIN_SLIDE_PERCENT,
+  buildAuditBeforeAfterComparison,
+  getSlidesBelowScoreThreshold,
+  type AuditBeforeAfterComparison,
+  type CarouselDecisionReport,
+} from './utils/decisionLogic';
 import {
   formatNumberedCopyScript,
   mergeCopyIntoCarouselSlides,
@@ -353,6 +384,8 @@ export default function App() {
   const [isListeningMic, setIsListeningMic] = useState(false);
   const [lastMentorReply, setLastMentorReply] = useState<string | null>(null);
   const [guidedStepIndex, setGuidedStepIndex] = useState<number | null>(null);
+  const [tourExampleRollbackBriefing, setTourExampleRollbackBriefing] =
+    useState<CarouselBriefing | null>(null);
 
   // Optional Bulk Sync & Export State
   const [syncPlacementToAllSlides, setSyncPlacementToAllSlides] = useState(false);
@@ -387,14 +420,22 @@ export default function App() {
   );
   const [isAnalyzingBodyTypography, setIsAnalyzingBodyTypography] = useState(false);
 
-  // Calibrated Sort, Score & Decide Audit state
+  // Calibrated Sort, Score & Decide Audit state (Marketing 4.0 + Surgical Rollback)
   const [decisionReport, setDecisionReport] = useState<CarouselDecisionReport | null>(null);
   const [qualityMeta, setQualityMeta] = useState<CarouselQualityMeta | null>(null);
   const [hookAlternatives, setHookAlternatives] = useState<HookAlternative[]>([]);
   const [isEvaluatingDecisions, setIsEvaluatingDecisions] = useState(false);
   const [isOptimizingFromAudit, setIsOptimizingFromAudit] = useState(false);
+  const [polishingSlideId, setPolishingSlideId] = useState<string | null>(null);
+  const [isBatchPolishingWeakSlides, setIsBatchPolishingWeakSlides] = useState(false);
   const [lastOptimizationSummary, setLastOptimizationSummary] = useState<string | null>(null);
   const [decisionError, setDecisionError] = useState<string | null>(null);
+  const [auditComparison, setAuditComparison] = useState<AuditBeforeAfterComparison | null>(null);
+  const [auditRollbackSnapshot, setAuditRollbackSnapshot] = useState<{
+    carouselResult: GeneratedCarouselResult;
+    report: CarouselDecisionReport | null;
+    qualityMeta: CarouselQualityMeta | null;
+  } | null>(null);
 
   // Dedicated Copiloto de Copy state
   const [copySummary, setCopySummary] = useState('');
@@ -406,6 +447,32 @@ export default function App() {
   const [designBrief, setDesignBrief] = useState('');
   const [designSpecialty, setDesignSpecialty] = useState<DesignSpecialtyFocus>('completo');
   const [designPlan, setDesignPlan] = useState<DesignCopilotPlan | null>(null);
+
+  // Brand DNA (Etapa 4 & 5: saved brands persistence, custom brand palettes, active Copilot context, WCAG & rollback)
+  const [savedBrandDnas, setSavedBrandDnas] = useState<SavedBrandDnaRecord[]>([]);
+  const [brandDnaPalettes, setBrandDnaPalettes] = useState<BrandDnaCustomPalette[]>([]);
+  const [activeBrandDna, setActiveBrandDna] = useState<BrandDnaProfile | null>(null);
+  const [brandDnaRollback, setBrandDnaRollback] = useState<BrandDnaRollbackSnapshot | null>(null);
+  const [brandDnaWcagAlert, setBrandDnaWcagAlert] = useState<BrandDnaWcagAlert | null>(null);
+  const [appliedBrandPaletteName, setAppliedBrandPaletteName] = useState<string | null>(null);
+  const [appliedBrandContrastRatio, setAppliedBrandContrastRatio] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    loadSavedBrandDnas().then((loaded) => {
+      if (!active || loaded.length === 0) return;
+      setSavedBrandDnas(loaded);
+      setBrandDnaPalettes((prev) => {
+        const mergedMap = new Map<string, BrandDnaCustomPalette>();
+        for (const p of prev) mergedMap.set(p.id, p);
+        for (const rec of loaded) mergedMap.set(rec.palette.id, rec.palette);
+        return Array.from(mergedMap.values());
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [isDesignPlanApplied, setIsDesignPlanApplied] = useState(false);
   const [isGeneratingDesign, setIsGeneratingDesign] = useState(false);
   const [designError, setDesignError] = useState<string | null>(null);
@@ -415,6 +482,15 @@ export default function App() {
     slideNumber: null,
     nonce: 0,
   });
+
+  const captionTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (captionTimerRef.current !== null) {
+        window.clearTimeout(captionTimerRef.current);
+      }
+    };
+  }, []);
 
   // Helper: Capture current studio snapshot for Undo/Redo
   const getCurrentSnapshot = useCallback((): HistorySnapshot => {
@@ -503,45 +579,53 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const { activeProject, projects, brandKits: loadedKits, backend } =
-        await loadPersistedStudioState();
-      if (cancelled) return;
-      setStorageBackend(backend);
+      try {
+        const { activeProject, projects, brandKits: loadedKits, backend } =
+          await loadPersistedStudioState();
+        if (cancelled) return;
+        setStorageBackend(backend);
 
-      if (activeProject) {
-        setBriefing(activeProject.briefing);
-        setCarouselResult(activeProject.carouselResult);
-        setTypography(activeProject.typography);
-        setDesignPlan(activeProject.designPlan);
-        setIsDesignPlanApplied(activeProject.isDesignPlanApplied);
-        setActiveProjectId(activeProject.id || 'proj-default');
-        setActiveProjectName(
-          activeProject.name || activeProject.briefing.theme || 'Projeto Carrossel'
-        );
-        if (typeof activeProject.designBrief === 'string') setDesignBrief(activeProject.designBrief);
-        if (activeProject.designSpecialty) setDesignSpecialty(activeProject.designSpecialty);
-        if (typeof activeProject.copySummary === 'string') setCopySummary(activeProject.copySummary);
-        setSavedProjects(projects.length > 0 ? projects : [activeProject]);
-        setBrandKits(loadedKits || []);
-        if (activeProject.carouselResult.slides[0]) {
-          setActiveSlideId(activeProject.carouselResult.slides[0].id);
+        if (activeProject) {
+          setBriefing(activeProject.briefing);
+          setCarouselResult(activeProject.carouselResult);
+          setTypography(activeProject.typography);
+          setDesignPlan(activeProject.designPlan);
+          setIsDesignPlanApplied(activeProject.isDesignPlanApplied);
+          setActiveProjectId(activeProject.id || 'proj-default');
+          setActiveProjectName(
+            activeProject.name || activeProject.briefing.theme || 'Projeto Carrossel'
+          );
+          if (typeof activeProject.designBrief === 'string') setDesignBrief(activeProject.designBrief);
+          if (activeProject.designSpecialty) setDesignSpecialty(activeProject.designSpecialty);
+          if (typeof activeProject.copySummary === 'string') setCopySummary(activeProject.copySummary);
+          setSavedProjects(projects.length > 0 ? projects : [activeProject]);
+          setBrandKits(loadedKits || []);
+          if (activeProject.carouselResult.slides[0]) {
+            setActiveSlideId(activeProject.carouselResult.slides[0].id);
+          }
+          setLastSavedAt(formatTimeNow());
+        } else {
+          const initialProject: SavedCarouselProject = {
+            id: 'proj-default',
+            name: DEFAULT_BRIEFING.theme,
+            updatedAt: new Date().toISOString(),
+            briefing: DEFAULT_BRIEFING,
+            carouselResult: buildDeterministicCarousel(DEFAULT_BRIEFING),
+            typography: DEFAULT_TYPOGRAPHY_SETTINGS,
+            designPlan: null,
+            isDesignPlanApplied: false,
+          };
+          setSavedProjects([initialProject]);
         }
-        setLastSavedAt(formatTimeNow());
-      } else {
-        const initialProject: SavedCarouselProject = {
-          id: 'proj-default',
-          name: DEFAULT_BRIEFING.theme,
-          updatedAt: new Date().toISOString(),
-          briefing: DEFAULT_BRIEFING,
-          carouselResult: buildDeterministicCarousel(DEFAULT_BRIEFING),
-          typography: DEFAULT_TYPOGRAPHY_SETTINGS,
-          designPlan: null,
-          isDesignPlanApplied: false,
-        };
-        setSavedProjects([initialProject]);
+      } catch {
+        if (!cancelled) {
+          setStorageBackend('memory');
+        }
+      } finally {
+        if (!cancelled) {
+          setIsHydratedFromStorage(true);
+        }
       }
-
-      setIsHydratedFromStorage(true);
     })();
     return () => {
       cancelled = true;
@@ -561,22 +645,33 @@ export default function App() {
         activeProject: activeProjectRecord,
         projects: updatedProjects,
         brandKits,
-      }).then((backend) => {
-        setStorageBackend(backend);
-        setLastSavedAt(formatTimeNow());
-      });
+      })
+        .then((backend) => {
+          setStorageBackend(backend);
+          setLastSavedAt(formatTimeNow());
+        })
+        .catch(() => {
+          setStorageBackend('memory');
+        });
     }, 650);
 
     return () => window.clearTimeout(timer);
   }, [brandKits, buildCurrentProjectRecord, isHydratedFromStorage, savedProjects]);
 
-  // Global unhandledrejection guard so transient async errors never silently crash the studio
+  // Prevent transient browser/iframe/HMR promise rejections from destabilizing the workspace
   useEffect(() => {
     const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
-      const msg =
-        event.reason instanceof Error ? event.reason.message : String(event.reason || '');
-      if (msg) {
-        console.error('[Studio unhandledRejection]', msg.slice(0, 300));
+      const reason = event.reason;
+      const name = reason instanceof Error ? reason.name : '';
+      const msg = reason instanceof Error ? reason.message : String(reason || '');
+      const isBenignBrowserOrHmrRejection =
+        !msg ||
+        name === 'AbortError' ||
+        name === 'NotAllowedError' ||
+        /websocket|vite|hmr|popup-closed|cancelled|aborterror|play\(\)/i.test(msg);
+
+      if (isBenignBrowserOrHmrRejection) {
+        event.preventDefault();
       }
     };
     window.addEventListener('unhandledrejection', handleUnhandledRejection);
@@ -890,11 +985,20 @@ export default function App() {
       setActiveGuide(instantGuide);
       setIsLoadingCopilotField(fieldId);
 
+      const activeBrandPalette = brandDnaPalettes.find((p) => p.id === targetBriefing.paletteId) || brandDnaPalettes[0] || null;
+      const brandDnaContext = activeBrandDna
+        ? buildBrandDnaCopilotContext(activeBrandDna, activeBrandPalette)
+        : undefined;
+
       try {
         const response = await apiFetch('/api/copilot/suggest', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fieldId, briefing: targetBriefing }),
+          body: JSON.stringify({
+            fieldId,
+            briefing: targetBriefing,
+            ...(brandDnaContext ? { brandDnaContext } : {}),
+          }),
         });
         if (response.ok) {
           const data = await response.json();
@@ -915,7 +1019,197 @@ export default function App() {
         setIsLoadingCopilotField(null);
       }
     },
-    [briefing, speakText, voiceEnabled]
+    [activeBrandDna, brandDnaPalettes, briefing, speakText, voiceEnabled]
+  );
+
+  // Etapa 4: Apply edited Brand DNA to Art tab + WCAG check + Rollback snapshot + Voice narration
+  const handleApplyBrandDnaToArt = useCallback(
+    (dna: BrandDnaProfile) => {
+      recordUndoSnapshot();
+
+      setBrandDnaRollback((prev) =>
+        prev
+          ? prev
+          : {
+              paletteId: briefing.paletteId,
+              customColors: { ...briefing.customColors },
+              visualStyle: briefing.visualStyle,
+              tone: briefing.tone,
+              typography: { ...typography },
+              isDesignPlanApplied,
+            }
+      );
+
+      const applied = buildBrandDnaArtApplication(dna, briefing, typography);
+
+      setBrandDnaPalettes((prev) => {
+        const existsIdx = prev.findIndex((p) => p.id === applied.palette.id);
+        if (existsIdx >= 0) {
+          const next = [...prev];
+          next[existsIdx] = applied.palette;
+          return next;
+        }
+        return [...prev, applied.palette];
+      });
+
+      setBriefing((prev) => ({
+        ...prev,
+        paletteId: applied.palette.id,
+        customColors: {
+          bg: applied.palette.bg,
+          text: applied.palette.text,
+          accent: applied.palette.accent,
+        },
+        visualStyle: applied.visualStyle,
+        tone: applied.tone,
+      }));
+
+      setTypography((prev) => ({
+        ...prev,
+        headingFont: applied.headingFont,
+        bodyFont: applied.bodyFont,
+        useCustomTextColors: false,
+        useCustomBodyColor: false,
+        tonality: {
+          ...prev.tonality,
+          hueShift: 0,
+          saturation: 0,
+          lightness: 0,
+          warmth: 0,
+        },
+      }));
+
+      if (isDesignPlanApplied) {
+        setIsDesignPlanApplied(false);
+      }
+
+      setActiveBrandDna(dna);
+      setAppliedBrandPaletteName(applied.palette.name);
+      setAppliedBrandContrastRatio(applied.contrastRatio);
+      setBrandDnaWcagAlert(applied.wcagAlert);
+
+      setStatusBanner(
+        applied.wcagPassAA
+          ? `${applied.palette.name} aplicada à Arte (contraste WCAG ${applied.contrastRatio.toFixed(1)}:1).`
+          : `${applied.palette.name} aplicada à Arte — alerta WCAG (${applied.contrastRatio.toFixed(1)}:1 < 4.5:1).`
+      );
+
+      if (voiceEnabled) {
+        speakText(applied.voiceSummary);
+      }
+    },
+    [briefing, isDesignPlanApplied, recordUndoSnapshot, speakText, typography, voiceEnabled]
+  );
+
+  const handleRollbackBrandDnaColors = useCallback(() => {
+    if (!brandDnaRollback) return;
+    recordUndoSnapshot();
+
+    setBriefing((prev) => ({
+      ...prev,
+      paletteId: brandDnaRollback.paletteId,
+      customColors: { ...brandDnaRollback.customColors },
+      visualStyle: brandDnaRollback.visualStyle,
+      tone: brandDnaRollback.tone,
+    }));
+    setTypography({ ...brandDnaRollback.typography });
+    setIsDesignPlanApplied(brandDnaRollback.isDesignPlanApplied);
+
+    setBrandDnaRollback(null);
+    setBrandDnaWcagAlert(null);
+    setAppliedBrandPaletteName(null);
+    setAppliedBrandContrastRatio(null);
+    setStatusBanner('Cores e estilos anteriores restaurados instantaneamente.');
+  }, [brandDnaRollback, recordUndoSnapshot]);
+
+  const handleAutoFixBrandDnaContrast = useCallback(() => {
+    const bgHex = briefing.customColors.bg;
+    const accessibleText = suggestHighContrastTextForBg(bgHex);
+    const nextRatio = getContrastRatio(accessibleText, bgHex);
+
+    recordUndoSnapshot();
+    setBriefing((prev) => ({
+      ...prev,
+      customColors: { ...prev.customColors, text: accessibleText },
+    }));
+    setBrandDnaPalettes((prev) =>
+      prev.map((pal) =>
+        pal.id === briefing.paletteId ? { ...pal, text: accessibleText } : pal
+      )
+    );
+    setAppliedBrandContrastRatio(nextRatio);
+    setBrandDnaWcagAlert(null);
+    setStatusBanner(
+      `Contraste do texto ajustado para ${accessibleText} (WCAG ${nextRatio.toFixed(1)}:1 AA OK).`
+    );
+  }, [briefing.customColors.bg, briefing.paletteId, recordUndoSnapshot]);
+
+  // Etapa 5: Save, Delete, and Import reusable Brand DNA records in the app's local storage
+  const handleSaveBrandDna = useCallback(
+    async (
+      dna: BrandDnaProfile,
+      options?: { existingId?: string; sourceUrl?: string }
+    ): Promise<SavedBrandDnaRecord | null> => {
+      const existing = options?.existingId
+        ? savedBrandDnas.find((b) => b.id === options.existingId)
+        : undefined;
+      const record = createSavedBrandDnaRecord(dna, {
+        existingId: existing?.id,
+        createdAt: existing?.createdAt,
+        sourceUrl: options?.sourceUrl,
+      });
+
+      const nextList = upsertSavedBrandDna(savedBrandDnas, record);
+      setSavedBrandDnas(nextList);
+      setBrandDnaPalettes((prev) => {
+        const withoutOld = existing
+          ? prev.filter((p) => p.id !== existing.palette.id && p.id !== record.palette.id)
+          : prev.filter((p) => p.id !== record.palette.id);
+        return [...withoutOld, record.palette];
+      });
+      await saveSavedBrandDnas(nextList);
+      setStatusBanner(`Marca "${record.name}" salva no armazenamento local!`);
+      return record;
+    },
+    [savedBrandDnas]
+  );
+
+  const handleDeleteBrandDna = useCallback(
+    (brandId: string) => {
+      const target = savedBrandDnas.find((b) => b.id === brandId);
+      const nextList = deleteSavedBrandDna(savedBrandDnas, brandId);
+      setSavedBrandDnas(nextList);
+      if (target) {
+        setBrandDnaPalettes((prev) => prev.filter((p) => p.id !== target.palette.id));
+        if (briefing.paletteId === target.palette.id) {
+          setBriefing((prev) => ({ ...prev, paletteId: COLOR_PALETTES[0].id }));
+          setAppliedBrandPaletteName(null);
+          setAppliedBrandContrastRatio(null);
+          setActiveBrandDna(null);
+        }
+      }
+      void saveSavedBrandDnas(nextList);
+    },
+    [briefing.paletteId, savedBrandDnas]
+  );
+
+  const handleImportBrandDnas = useCallback(
+    (incoming: SavedBrandDnaRecord[]): number => {
+      const { merged, importedCount } = mergeImportedBrandDnas(savedBrandDnas, incoming);
+      setSavedBrandDnas(merged);
+      setBrandDnaPalettes((prev) => {
+        const map = new Map<string, BrandDnaCustomPalette>();
+        for (const p of prev) map.set(p.id, p);
+        for (const rec of merged) map.set(rec.palette.id, rec.palette);
+        return Array.from(map.values());
+      });
+      void saveSavedBrandDnas(merged);
+      setStatusBanner(
+        `${importedCount} ${importedCount === 1 ? 'marca importada' : 'marcas importadas'} com sucesso!`
+      );
+      return importedCount;
+    },
+    [savedBrandDnas]
   );
 
   const handleApplyCopilotSuggestion = useCallback(
@@ -975,18 +1269,36 @@ export default function App() {
               next.overlayTextOnImage = true;
             }
             break;
-          case 'colorPalette':
+          case 'colorPalette': {
             if (COLOR_PALETTES.some((p) => p.id === value)) {
               next.paletteId = value;
+            } else {
+              const matchedBrand = brandDnaPalettes.find((p) => p.id === value);
+              if (matchedBrand) {
+                next.paletteId = matchedBrand.id;
+                next.customColors = {
+                  bg: matchedBrand.bg,
+                  text: matchedBrand.text,
+                  accent: matchedBrand.accent,
+                };
+              }
             }
             break;
+          }
         }
         return next;
       });
 
+      if (fieldId === 'colorPalette') {
+        setIsDesignPlanApplied(false);
+        setTypography((prev) =>
+          prev.useCustomTextColors ? { ...prev, useCustomTextColors: false } : prev
+        );
+      }
+
       setStatusBanner(`Sugestão "${label}" aplicada ao campo ${activeGuide.fieldLabel}!`);
     },
-    [activeGuide.fieldLabel, recordUndoSnapshot]
+    [activeGuide.fieldLabel, brandDnaPalettes, recordUndoSnapshot]
   );
 
   const handleAskCopilotQuestion = async (question: string) => {
@@ -1039,14 +1351,10 @@ export default function App() {
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
     if (!SpeechRecognitionAPI) {
-      setIsListeningMic(true);
-      setStatusBanner('Microfone ativado: fale sua ideia para o Copiloto...');
-      setTimeout(() => {
-        setIsListeningMic(false);
-        handleAskCopilotQuestion(
-          'Quero criar um carrossel de alto impacto para atrair clientes qualificados pelo WhatsApp e Instagram'
-        );
-      }, 1500);
+      setIsListeningMic(false);
+      setStatusBanner(
+        'Reconhecimento de voz não é suportado neste navegador. Digite sua pergunta no Mentor IA ou use Chrome/Edge.'
+      );
       return;
     }
 
@@ -1094,12 +1402,41 @@ export default function App() {
     stopSpeaking();
   };
 
+  const handleApplyGuidedTourExample = useCallback(() => {
+    recordUndoSnapshot();
+    const { previousBriefing, nextBriefing } = applyGuidedExampleToBriefing(briefing);
+    setTourExampleRollbackBriefing((prev) => prev || previousBriefing);
+    setBriefing(nextBriefing);
+    setStatusBanner(
+      'Exemplo guiado carregado no Briefing! Clique em "Restaurar briefing anterior" se quiser voltar ao seu texto.'
+    );
+  }, [briefing, recordUndoSnapshot]);
+
+  const handleRollbackGuidedTourExample = useCallback(() => {
+    if (!tourExampleRollbackBriefing) return;
+    recordUndoSnapshot();
+    setBriefing(tourExampleRollbackBriefing);
+    setTourExampleRollbackBriefing(null);
+    setStatusBanner('Seu briefing anterior foi restaurado com segurança.');
+  }, [recordUndoSnapshot, tourExampleRollbackBriefing]);
+
   // Global Local Background Image Upload
   const handleGlobalImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setStatusBanner('Formato inválido. Selecione uma imagem PNG, JPG, WebP ou GIF.');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setStatusBanner('A imagem excede o limite de 15 MB. Envie um arquivo menor.');
+      return;
+    }
     const reader = new FileReader();
+    reader.onerror = () => {
+      setStatusBanner('Não foi possível ler a imagem selecionada. Tente outro arquivo.');
+    };
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : null;
       if (dataUrl) {
@@ -1189,7 +1526,18 @@ export default function App() {
 
   const handleUploadSlideImageFile = useCallback(
     (slideId: string, file: File) => {
+      if (!file.type.startsWith('image/')) {
+        setStatusBanner('Formato inválido. Selecione uma imagem PNG, JPG, WebP ou GIF.');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        setStatusBanner('A imagem excede o limite de 15 MB. Envie um arquivo menor.');
+        return;
+      }
       const reader = new FileReader();
+      reader.onerror = () => {
+        setStatusBanner('Não foi possível ler a imagem deste slide. Tente outro arquivo.');
+      };
       reader.onload = () => {
         const dataUrl = typeof reader.result === 'string' ? reader.result : null;
         if (!dataUrl) return;
@@ -1247,11 +1595,14 @@ export default function App() {
         return;
       }
       recordUndoSnapshot();
+      const deletedIdx = carouselResult.slides.findIndex((s) => s.id === slideId);
       const slides = deleteSlideFromCarousel(carouselResult.slides, slideId);
       if (slides.length === carouselResult.slides.length) return;
       setCarouselResult((prev) => ({ ...prev, slides }));
       setBriefing((prev) => ({ ...prev, slideCount: slides.length }));
-      if (slides[0]) setActiveSlideId(slides[0].id);
+      const nextFocusedSlide =
+        slides[Math.min(Math.max(deletedIdx, 0), slides.length - 1)] || slides[0];
+      if (nextFocusedSlide) setActiveSlideId(nextFocusedSlide.id);
       setStatusBanner(`Slide removido! Restam ${slides.length} slides.`);
     },
     [carouselResult.slides, recordUndoSnapshot]
@@ -1325,6 +1676,20 @@ export default function App() {
     setDesignPlan(null);
     setIsDesignPlanApplied(false);
     setDecisionReport(null);
+    setQualityMeta(null);
+    setHookAlternatives([]);
+    setLastOptimizationSummary(null);
+    setAuditComparison(null);
+    setAuditRollbackSnapshot(null);
+    setPolishingSlideId(null);
+    setIsBatchPolishingWeakSlides(false);
+    setBrandDnaRollback(null);
+    setBrandDnaWcagAlert(null);
+    setAppliedBrandPaletteName(null);
+    setAppliedBrandContrastRatio(null);
+    setActiveBrandDna(null);
+    setTourExampleRollbackBriefing(null);
+    setActiveSlideId(freshCarousel.slides[0]?.id || 'slide-1');
     setActiveStep('briefing');
     if (cloudUid && cloudProfileReadyUidRef.current === cloudUid) {
       saveProjectToCloud(cloudUid, newProj, knownCloudProjectIdsRef.current)
@@ -1434,6 +1799,7 @@ export default function App() {
   const handleApplyBrandKit = useCallback(
     (kit: BrandKitPreset) => {
       recordUndoSnapshot();
+      setIsDesignPlanApplied(false);
       setBriefing((prev) => ({
         ...prev,
         profileHandle: kit.profileHandle || prev.profileHandle,
@@ -1536,6 +1902,9 @@ export default function App() {
   const handleImportBackupJson = useCallback(
     (file: File) => {
       const reader = new FileReader();
+      reader.onerror = () => {
+        setStatusBanner('Não foi possível ler o arquivo de backup selecionado.');
+      };
       reader.onload = () => {
         const raw = typeof reader.result === 'string' ? reader.result : '';
         const parsed = parseAndValidateStudioBackup(raw);
@@ -1575,6 +1944,19 @@ export default function App() {
     setDesignPlan(null);
     setIsDesignPlanApplied(false);
     setDecisionReport(null);
+    setQualityMeta(null);
+    setHookAlternatives([]);
+    setLastOptimizationSummary(null);
+    setAuditComparison(null);
+    setAuditRollbackSnapshot(null);
+    setPolishingSlideId(null);
+    setIsBatchPolishingWeakSlides(false);
+    setBrandDnaRollback(null);
+    setBrandDnaWcagAlert(null);
+    setAppliedBrandPaletteName(null);
+    setAppliedBrandContrastRatio(null);
+    setActiveBrandDna(null);
+    setTourExampleRollbackBriefing(null);
     setActiveSlideId(freshCarousel.slides[0]?.id || 'slide-1');
     setStatusBanner('Projeto ativo restaurado para o modelo padrão do estúdio.');
   }, [recordUndoSnapshot]);
@@ -1645,9 +2027,13 @@ export default function App() {
         const designData = await designRes.json().catch(() => null);
         if (designData?.designPlan) {
           const plan = designData.designPlan as DesignCopilotPlan;
+          const preserveUserBrandPalette =
+            briefing.paletteId.startsWith('brand-dna-') || briefing.paletteId === 'custom';
           setDesignPlan(plan);
-          setIsDesignPlanApplied(true);
-          setTypography((prev) => buildTypographyFromDesignPlan(prev, plan));
+          if (!preserveUserBrandPalette) {
+            setIsDesignPlanApplied(true);
+            setTypography((prev) => buildTypographyFromDesignPlan(prev, plan));
+          }
           setCarouselResult((prev) => ({
             ...prev,
             slides: prev.slides.map((slide) => {
@@ -1751,22 +2137,26 @@ export default function App() {
   // Single Slide Download (always fresh full-HD via offscreen render)
   const handleDownloadSingleSlide = useCallback(
     async (slideNumber: number, slideId: string) => {
-      const dataUrl =
-        (await renderSlideFreshPngDataUrl(slideId)) || renderedDataUrlsRef.current[slideId];
-      if (!dataUrl) return;
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = formatSlideFilename(
-        briefing.theme,
-        briefing.platform,
-        briefing.imageFormat,
-        slideNumber
-      );
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setHasExportedOnce(true);
-      setStatusBanner(`Slide ${slideNumber} baixado em alta resolução!`);
+      try {
+        const dataUrl =
+          (await renderSlideFreshPngDataUrl(slideId)) || renderedDataUrlsRef.current[slideId];
+        if (!dataUrl) return;
+        const link = document.createElement('a');
+        link.href = dataUrl;
+        link.download = formatSlideFilename(
+          briefing.theme,
+          briefing.platform,
+          briefing.imageFormat,
+          slideNumber
+        );
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setHasExportedOnce(true);
+        setStatusBanner(`Slide ${slideNumber} baixado em alta resolução!`);
+      } catch {
+        setStatusBanner('Não foi possível baixar este slide agora. Tente novamente.');
+      }
     },
     [briefing.imageFormat, briefing.platform, briefing.theme, renderSlideFreshPngDataUrl]
   );
@@ -1827,6 +2217,8 @@ export default function App() {
       setStatusBanner(
         `Pacote .ZIP com todas as ${carouselResult.slides.length} fotos + legenda baixado com sucesso!`
       );
+    } catch {
+      setStatusBanner('Não foi possível gerar o pacote .ZIP agora. Tente novamente.');
     } finally {
       setIsExportingBatch(false);
     }
@@ -1858,6 +2250,8 @@ export default function App() {
       setStatusBanner(
         `Todas as ${carouselResult.slides.length} fotos foram baixadas em alta resolução!`
       );
+    } catch {
+      setStatusBanner('Não foi possível concluir o download dos PNGs agora. Tente novamente.');
     } finally {
       setIsExportingBatch(false);
     }
@@ -1869,7 +2263,13 @@ export default function App() {
       await navigator.clipboard.writeText(fullText);
       setCopiedCaption(true);
       setStatusBanner('Legenda e hashtags copiadas para a área de transferência!');
-      setTimeout(() => setCopiedCaption(false), 2500);
+      if (captionTimerRef.current !== null) {
+        window.clearTimeout(captionTimerRef.current);
+      }
+      captionTimerRef.current = window.setTimeout(() => {
+        setCopiedCaption(false);
+        captionTimerRef.current = null;
+      }, 2500);
     } catch {
       setStatusBanner('Selecione e copie o texto diretamente no campo de legenda.');
     }
@@ -1892,6 +2292,18 @@ export default function App() {
         ...prev,
         slides: prev.slides.map((s) =>
           s.id === slideId ? { ...s, textPlacement: placement } : s
+        ),
+      }));
+    },
+    []
+  );
+
+  const handleUpdateSlideQrCode = useCallback(
+    (slideId: string, ctaQrCode: SlideQrCodeConfig | undefined) => {
+      setCarouselResult((prev) => ({
+        ...prev,
+        slides: prev.slides.map((s) =>
+          s.id === slideId ? { ...s, ctaQrCode } : s
         ),
       }));
     },
@@ -2159,13 +2571,471 @@ export default function App() {
     });
   }, [carouselResult.caption, carouselResult.hashtags, carouselResult.slides, runCarouselEvaluation]);
 
+  const handleRollbackAuditOptimization = useCallback(() => {
+    if (!auditRollbackSnapshot) return;
+    recordUndoSnapshot();
+    const restoredCarousel: GeneratedCarouselResult = JSON.parse(
+      JSON.stringify(auditRollbackSnapshot.carouselResult)
+    );
+    setCarouselResult(restoredCarousel);
+    setDecisionReport(auditRollbackSnapshot.report);
+    setQualityMeta(auditRollbackSnapshot.qualityMeta);
+    setAuditComparison(null);
+    setAuditRollbackSnapshot(null);
+    setLastOptimizationSummary('Versão anterior restaurada com segurança a partir do snapshot imutável.');
+    setStatusBanner('Versão anterior do carrossel restaurada com sucesso.');
+  }, [auditRollbackSnapshot, recordUndoSnapshot]);
+
+  const handlePolishSingleSlide = useCallback(
+    async (slideId: string) => {
+      const targetIndex = carouselResult.slides.findIndex((s) => s.id === slideId);
+      if (targetIndex < 0) return;
+      const targetSlide = carouselResult.slides[targetIndex];
+
+      // Save immutable snapshot before single-slide AI polish (both Undo history & explicit Rollback button)
+      recordUndoSnapshot();
+      const immutableBeforeCarousel: GeneratedCarouselResult = JSON.parse(
+        JSON.stringify(carouselResult)
+      );
+      const beforeReportSnapshot = decisionReport;
+      const beforeQualityMetaSnapshot = qualityMeta;
+
+      setPolishingSlideId(slideId);
+      setDecisionError(null);
+      setStatusBanner(
+        `Polindo cirurgicamente o Slide ${String(targetSlide.slideNumber).padStart(2, '0')} sob as rubricas de Marketing 4.0...`
+      );
+
+      try {
+        const response = await apiFetch('/api/carousel/polish-slide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            briefing,
+            targetSlideId: targetSlide.id,
+            targetSlideNumber: targetSlide.slideNumber,
+            slides: carouselResult.slides.map((s) => ({
+              id: s.id,
+              slideNumber: s.slideNumber,
+              kicker: s.kicker,
+              headline: s.headline,
+              body: s.body,
+              visualPrompt: s.visualPrompt,
+              designTip: s.designTip,
+            })),
+            caption: carouselResult.caption,
+            hashtags: carouselResult.hashtags,
+            report: decisionReport,
+          }),
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.polishedSlide) {
+          const message =
+            typeof data.error === 'string' && data.error.trim()
+              ? data.error
+              : 'Não foi possível polir este slide agora.';
+          setDecisionError(message);
+          setStatusBanner(message);
+          return;
+        }
+
+        const nextPolished = data.polishedSlide as GeneratedCarouselResult['slides'][number];
+        const mergedSlides = carouselResult.slides.map((prev, idx) =>
+          idx === targetIndex
+            ? {
+                ...nextPolished,
+                id: prev.id,
+                slideNumber: prev.slideNumber,
+                customImageDataUrl: prev.customImageDataUrl ?? null,
+                customImageName: prev.customImageName ?? null,
+                ...(prev.textPlacement ? { textPlacement: prev.textPlacement } : {}),
+              }
+            : prev
+        );
+
+        const mergedResult: GeneratedCarouselResult = {
+          ...carouselResult,
+          slides: mergedSlides,
+        };
+
+        setAuditRollbackSnapshot({
+          carouselResult: immutableBeforeCarousel,
+          report: beforeReportSnapshot,
+          qualityMeta: beforeQualityMetaSnapshot,
+        });
+        setCarouselResult(mergedResult);
+
+        let freshReport: CarouselDecisionReport | null =
+          (data.auditReport as CarouselDecisionReport | null) || null;
+        if (freshReport) {
+          setDecisionReport(freshReport);
+        } else {
+          freshReport = await runCarouselEvaluation({
+            slides: mergedResult.slides,
+            caption: mergedResult.caption,
+            hashtags: mergedResult.hashtags,
+            silentVoice: true,
+          });
+        }
+
+        const comparison: AuditBeforeAfterComparison =
+          (data.beforeAfterComparison as AuditBeforeAfterComparison | null) ||
+          buildAuditBeforeAfterComparison({
+            mode: 'single_slide',
+            beforeSlides: immutableBeforeCarousel.slides,
+            afterSlides: mergedSlides,
+            beforeReport: beforeReportSnapshot,
+            afterReport: freshReport,
+            cycles: [
+              {
+                cycle: 1,
+                focusTitle: `Polimento Cirúrgico · Slide ${String(targetSlide.slideNumber).padStart(2, '0')}`,
+                scoreBefore: beforeReportSnapshot?.overallScorePercent ?? null,
+                scoreAfter: freshReport?.overallScorePercent ?? null,
+                improvements: [
+                  typeof data.changeSummary === 'string' && data.changeSummary.trim()
+                    ? data.changeSummary.trim()
+                    : 'Slide refinado cirurgicamente.',
+                ],
+              },
+            ],
+          });
+        setAuditComparison(comparison);
+
+        const summaryText =
+          typeof data.changeSummary === 'string' && data.changeSummary.trim()
+            ? `Slide ${String(targetSlide.slideNumber).padStart(2, '0')} polido: ${data.changeSummary.trim()}`
+            : `Slide ${String(targetSlide.slideNumber).padStart(2, '0')} polido cirurgicamente e reavaliado.`;
+        setLastOptimizationSummary(summaryText);
+
+        const updatedSlideScore = freshReport?.slideScores.find(
+          (sc) => sc.slideId === targetSlide.id || sc.slideNumber === targetSlide.slideNumber
+        );
+        setStatusBanner(
+          updatedSlideScore
+            ? `Slide ${String(targetSlide.slideNumber).padStart(2, '0')} elevado para ${updatedSlideScore.impactPercent}% (nota geral: ${freshReport?.overallScorePercent ?? '--'}%).`
+            : summaryText
+        );
+      } catch {
+        const message = 'Erro de rede ao polir o slide selecionado.';
+        setDecisionError(message);
+        setStatusBanner(message);
+      } finally {
+        setPolishingSlideId(null);
+      }
+    },
+    [
+      briefing,
+      carouselResult,
+      decisionReport,
+      qualityMeta,
+      recordUndoSnapshot,
+      runCarouselEvaluation,
+    ]
+  );
+
+  const handlePolishWeakSlidesBatch = useCallback(async () => {
+    const weakSlides = getSlidesBelowScoreThreshold(
+      decisionReport,
+      GOLDEN_RULE_MIN_SLIDE_PERCENT
+    );
+    if (weakSlides.length === 0) {
+      setStatusBanner(
+        `Todos os slides já estão com pontuação igual ou superior a ${GOLDEN_RULE_MIN_SLIDE_PERCENT}%.`
+      );
+      return;
+    }
+
+    // Save immutable snapshot before batch polish (both Undo history & explicit Rollback button)
+    recordUndoSnapshot();
+    const immutableBeforeCarousel: GeneratedCarouselResult = JSON.parse(
+      JSON.stringify(carouselResult)
+    );
+    const beforeReportSnapshot = decisionReport;
+    const beforeQualityMetaSnapshot = qualityMeta;
+    const targetIds = weakSlides.map((s) => s.slideId);
+    const targetIdSet = new Set(targetIds);
+
+    setIsBatchPolishingWeakSlides(true);
+    setDecisionError(null);
+    setStatusBanner(
+      `Aplicando polimento cirúrgico em lote em ${weakSlides.length} slide(s) abaixo de ${GOLDEN_RULE_MIN_SLIDE_PERCENT}%...`
+    );
+
+    try {
+      const response = await apiFetch('/api/carousel/polish-slides-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          briefing,
+          targetSlideIds: targetIds,
+          slides: carouselResult.slides.map((s) => ({
+            id: s.id,
+            slideNumber: s.slideNumber,
+            kicker: s.kicker,
+            headline: s.headline,
+            body: s.body,
+            visualPrompt: s.visualPrompt,
+            designTip: s.designTip,
+          })),
+          caption: carouselResult.caption,
+          hashtags: carouselResult.hashtags,
+          report: decisionReport,
+        }),
+      });
+
+      let nextSlides: GeneratedCarouselResult['slides'] | null = null;
+      let freshReport: CarouselDecisionReport | null = null;
+      let serverComparison: AuditBeforeAfterComparison | null = null;
+      let serverChangeSummary = '';
+
+      if (response.status === 404) {
+        // Graceful fallback if the running backend hasn't reloaded the new batch route yet
+        let workingSlides = carouselResult.slides.map((s) => ({ ...s }));
+        let latestReport: CarouselDecisionReport | null = decisionReport;
+        const perSlideNotes: string[] = [];
+
+        for (let i = 0; i < weakSlides.length; i += 1) {
+          const target = weakSlides[i];
+          setStatusBanner(
+            `Polindo em lote (${i + 1}/${weakSlides.length}): Slide ${target.slideNumber}...`
+          );
+          const singleRes = await apiFetch('/api/carousel/polish-slide', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              briefing,
+              slideId: target.slideId,
+              slides: workingSlides.map((s) => ({
+                id: s.id,
+                slideNumber: s.slideNumber,
+                kicker: s.kicker,
+                headline: s.headline,
+                body: s.body,
+                visualPrompt: s.visualPrompt,
+                designTip: s.designTip,
+              })),
+              caption: carouselResult.caption,
+              hashtags: carouselResult.hashtags,
+              report: latestReport,
+            }),
+          });
+          const singleData = await singleRes.json().catch(() => ({}));
+          if (!singleRes.ok || !singleData.updatedSlide) {
+            const msg =
+              typeof singleData.error === 'string' && singleData.error.trim()
+                ? singleData.error
+                : `Falha ao polir o Slide ${target.slideNumber} durante o lote.`;
+            setDecisionError(msg);
+            setStatusBanner(msg);
+            return;
+          }
+          const polished = singleData.updatedSlide as GeneratedCarouselResult['slides'][number];
+          workingSlides = workingSlides.map((prev) =>
+            prev.id === target.slideId
+              ? {
+                  ...polished,
+                  id: prev.id,
+                  slideNumber: prev.slideNumber,
+                  customImageDataUrl: prev.customImageDataUrl ?? null,
+                  customImageName: prev.customImageName ?? null,
+                  ...(prev.textPlacement ? { textPlacement: prev.textPlacement } : {}),
+                }
+              : prev
+          );
+          if (singleData.auditReport) {
+            latestReport = singleData.auditReport as CarouselDecisionReport;
+          }
+          if (typeof singleData.changeSummary === 'string' && singleData.changeSummary.trim()) {
+            perSlideNotes.push(`Slide ${target.slideNumber}: ${singleData.changeSummary.trim()}`);
+          }
+        }
+
+        nextSlides = workingSlides;
+        freshReport = latestReport;
+        serverChangeSummary =
+          perSlideNotes.length > 0
+            ? perSlideNotes.join(' · ')
+            : `${weakSlides.length} slide(s) abaixo de 80% refinado(s) em lote.`;
+      } else {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !Array.isArray(data.updatedSlides)) {
+          const message =
+            typeof data.error === 'string' && data.error.trim()
+              ? data.error
+              : 'Não foi possível concluir o polimento em lote agora.';
+          setDecisionError(message);
+          setStatusBanner(message);
+          return;
+        }
+        nextSlides = data.updatedSlides as GeneratedCarouselResult['slides'];
+        freshReport = (data.auditReport as CarouselDecisionReport | null) || null;
+        serverComparison = (data.beforeAfterComparison as AuditBeforeAfterComparison | null) || null;
+        serverChangeSummary =
+          typeof data.changeSummary === 'string' ? data.changeSummary.trim() : '';
+      }
+
+      const mergedSlides = carouselResult.slides.map((prev, idx) => {
+        if (!targetIdSet.has(prev.id)) {
+          return prev;
+        }
+        const matched =
+          nextSlides.find((s) => s.id === prev.id || s.slideNumber === prev.slideNumber) ||
+          nextSlides[idx];
+        if (!matched) return prev;
+        return {
+          ...matched,
+          id: prev.id,
+          slideNumber: prev.slideNumber,
+          customImageDataUrl: prev.customImageDataUrl ?? null,
+          customImageName: prev.customImageName ?? null,
+          ...(prev.textPlacement ? { textPlacement: prev.textPlacement } : {}),
+        };
+      });
+
+      const mergedResult: GeneratedCarouselResult = {
+        ...carouselResult,
+        slides: mergedSlides,
+      };
+
+      setAuditRollbackSnapshot({
+        carouselResult: immutableBeforeCarousel,
+        report: beforeReportSnapshot,
+        qualityMeta: beforeQualityMetaSnapshot,
+      });
+      setCarouselResult(mergedResult);
+
+      if (freshReport) {
+        setDecisionReport(freshReport);
+      } else {
+        freshReport = await runCarouselEvaluation({
+          slides: mergedResult.slides,
+          caption: mergedResult.caption,
+          hashtags: mergedResult.hashtags,
+          silentVoice: true,
+        });
+      }
+
+      const comparison: AuditBeforeAfterComparison =
+        serverComparison ||
+        buildAuditBeforeAfterComparison({
+          mode: 'batch_weak_slides',
+          beforeSlides: immutableBeforeCarousel.slides,
+          afterSlides: mergedSlides,
+          beforeReport: beforeReportSnapshot,
+          afterReport: freshReport,
+          cycles: [
+            {
+              cycle: 1,
+              focusTitle: `Polimento em Lote · ${weakSlides.length} slide(s) < ${GOLDEN_RULE_MIN_SLIDE_PERCENT}%`,
+              scoreBefore: beforeReportSnapshot?.overallScorePercent ?? null,
+              scoreAfter: freshReport?.overallScorePercent ?? null,
+              improvements: [
+                serverChangeSummary ||
+                  `${weakSlides.length} slide(s) abaixo de 80% refinado(s) em lote.`,
+              ],
+            },
+          ],
+        });
+      setAuditComparison(comparison);
+
+      const summaryText = serverChangeSummary
+        ? `Polimento em lote concluído: ${serverChangeSummary}`
+        : `${weakSlides.length} slide(s) abaixo de 80% polidos cirurgicamente em lote e reavaliados.`;
+      setLastOptimizationSummary(summaryText);
+
+      if (freshReport) {
+        const remainingWeak = getSlidesBelowScoreThreshold(
+          freshReport,
+          GOLDEN_RULE_MIN_SLIDE_PERCENT
+        ).length;
+        setStatusBanner(
+          `Polimento em lote concluído! Nota geral em ${freshReport.overallScorePercent}% (${
+            remainingWeak === 0
+              ? 'todos os slides atingiram ≥ 80%'
+              : `${remainingWeak} slide(s) ainda abaixo de 80%`
+          }).`
+        );
+      } else {
+        setStatusBanner(summaryText);
+      }
+    } catch {
+      const message = 'Erro de rede ao executar o polimento em lote.';
+      setDecisionError(message);
+      setStatusBanner(message);
+    } finally {
+      setIsBatchPolishingWeakSlides(false);
+    }
+  }, [
+    briefing,
+    carouselResult,
+    decisionReport,
+    qualityMeta,
+    recordUndoSnapshot,
+    runCarouselEvaluation,
+  ]);
+
+  const handleRevertSingleComparisonSlide = useCallback(
+    (slideId: string) => {
+      if (!auditComparison) return;
+      const diff = auditComparison.slideDiffs.find((d) => d.slideId === slideId);
+      if (!diff || !diff.changed) return;
+
+      recordUndoSnapshot();
+      setCarouselResult((prev) => ({
+        ...prev,
+        slides: prev.slides.map((s) =>
+          s.id === slideId
+            ? {
+                ...s,
+                kicker: diff.beforeKicker !== undefined ? diff.beforeKicker : s.kicker,
+                headline: diff.beforeHeadline,
+                body: diff.beforeBody,
+              }
+            : s
+        ),
+      }));
+
+      setAuditComparison((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          slideDiffs: prev.slideDiffs.map((d) =>
+            d.slideId === slideId
+              ? {
+                  ...d,
+                  afterKicker: d.beforeKicker,
+                  afterHeadline: d.beforeHeadline,
+                  afterBody: d.beforeBody,
+                  afterScorePercent: d.beforeScorePercent,
+                  changed: false,
+                }
+              : d
+          ),
+        };
+      });
+
+      setStatusBanner(
+        `Slide ${String(diff.slideNumber).padStart(2, '0')} revertido para a versão anterior ao polimento.`
+      );
+    },
+    [auditComparison, recordUndoSnapshot]
+  );
+
   const handleOptimizeFromAudit = useCallback(async () => {
     if (!decisionReport) return;
     recordUndoSnapshot();
+    const immutableBeforeCarousel: GeneratedCarouselResult = JSON.parse(
+      JSON.stringify(carouselResult)
+    );
+    const beforeReportSnapshot = decisionReport;
+    const beforeQualityMetaSnapshot = qualityMeta;
+
     setIsOptimizingFromAudit(true);
     setDecisionError(null);
     setLastOptimizationSummary(null);
-    setStatusBanner('Comitê multidisciplinar corrigindo todos os critérios pendentes da auditoria...');
+    setStatusBanner('Orquestração Marketing 4.0 executando até 3 ciclos cirúrgicos...');
 
     try {
       const response = await apiFetch('/api/carousel/optimize', {
@@ -2212,6 +3082,11 @@ export default function App() {
       });
 
       const mergedResult: GeneratedCarouselResult = { ...optimized, slides: mergedSlides };
+      setAuditRollbackSnapshot({
+        carouselResult: immutableBeforeCarousel,
+        report: beforeReportSnapshot,
+        qualityMeta: beforeQualityMetaSnapshot,
+      });
       setCarouselResult(mergedResult);
 
       const improvements: string[] = Array.isArray(data.improvementsApplied)
@@ -2238,6 +3113,18 @@ export default function App() {
         });
       }
 
+      const comparison: AuditBeforeAfterComparison =
+        (data.beforeAfterComparison as AuditBeforeAfterComparison | null) ||
+        buildAuditBeforeAfterComparison({
+          mode: 'full_optimization',
+          beforeSlides: immutableBeforeCarousel.slides,
+          afterSlides: mergedSlides,
+          beforeReport: beforeReportSnapshot,
+          afterReport: freshReport,
+          cycles: Array.isArray(data.cycleLogs) ? data.cycleLogs : [],
+        });
+      setAuditComparison(comparison);
+
       if (freshReport) {
         const passed = freshReport.checks.filter((c) => c.passed).length;
         setStatusBanner(
@@ -2254,10 +3141,9 @@ export default function App() {
     }
   }, [
     briefing,
-    carouselResult.caption,
-    carouselResult.hashtags,
-    carouselResult.slides,
+    carouselResult,
     decisionReport,
+    qualityMeta,
     recordUndoSnapshot,
     runCarouselEvaluation,
     speakText,
@@ -2716,7 +3602,28 @@ export default function App() {
             ETAPA 1: BRIEFING ESTRATÉGICO
            ============================================================ */}
         {activeStep === 'briefing' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="space-y-5">
+            <BriefingGuidedTour
+              briefing={briefing}
+              hasExampleRollback={Boolean(tourExampleRollbackBriefing)}
+              onApplyGuidedExample={handleApplyGuidedTourExample}
+              onRollbackGuidedExample={handleRollbackGuidedTourExample}
+              onStartVoiceTour={handleStartGuidedTour}
+              onGenerateCarousel={handleGenerateCarousel}
+              onNotify={setStatusBanner}
+            />
+
+            <AdaptiveEditorialSystemPanel
+              briefing={briefing}
+              slides={carouselResult.slides}
+              caption={carouselResult.caption}
+              hashtags={carouselResult.hashtags}
+              typography={typography}
+              onUpdateBriefing={(patch) => setBriefing((prev) => ({ ...prev, ...patch }))}
+              onNotify={setStatusBanner}
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <section
               id="briefing"
               className="lg:col-span-8 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-6 space-y-5"
@@ -2806,6 +3713,7 @@ export default function App() {
                             ...prev,
                             platform: plat.id,
                             imageFormat: plat.recommendedFormat,
+                            slideCount: plat.recommendedSlides,
                           }))
                         }
                         className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium text-left transition-colors cursor-pointer truncate border ${
@@ -2825,9 +3733,9 @@ export default function App() {
               {/* Formato da imagem */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="field-format" className="text-xs font-medium text-slate-200">
+                  <span id="field-format-label" className="text-xs font-medium text-slate-200">
                     Formato da imagem
-                  </label>
+                  </span>
                   <FieldCopilotTrigger
                     fieldId="imageFormat"
                     fieldLabel="Formato da imagem"
@@ -2836,7 +3744,11 @@ export default function App() {
                     onTriggerCopilot={handleTriggerCopilotForField}
                   />
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div
+                  role="group"
+                  aria-labelledby="field-format-label"
+                  className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+                >
                   {IMAGE_FORMATS.map((fmt) => {
                     const active = briefing.imageFormat === fmt.id;
                     return (
@@ -3146,12 +4058,14 @@ export default function App() {
                       designPlan={isDesignPlanApplied ? designPlan : null}
                       previewScale={0.75}
                       debounceMs={90}
+                      onChangeTypography={setTypography}
                     />
                   </div>
                 )}
 
                 <button
                   type="button"
+                  data-testid="briefing-generate-cta"
                   onClick={handleGenerateCarousel}
                   disabled={isGeneratingCarousel}
                   className="w-full min-h-[46px] py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-sm"
@@ -3173,6 +4087,7 @@ export default function App() {
                 </button>
               </div>
             </aside>
+            </div>
           </div>
         )}
 
@@ -3376,7 +4291,13 @@ export default function App() {
                         <button
                           key={pal.id}
                           type="button"
-                          onClick={() => setBriefing({ ...briefing, paletteId: pal.id })}
+                          onClick={() => {
+                            setIsDesignPlanApplied(false);
+                            setTypography((prev) =>
+                              prev.useCustomTextColors ? { ...prev, useCustomTextColors: false } : prev
+                            );
+                            setBriefing((prev) => ({ ...prev, paletteId: pal.id }));
+                          }}
                           className={`min-h-[42px] p-2 rounded-lg border text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
                             selected
                               ? 'bg-slate-800 border-amber-500/60 text-slate-100'
@@ -3397,6 +4318,50 @@ export default function App() {
                         </button>
                       );
                     })}
+                    {brandDnaPalettes.map((pal) => {
+                      const selected = briefing.paletteId === pal.id;
+                      return (
+                        <button
+                          key={pal.id}
+                          type="button"
+                          data-testid={`brand-dna-palette-btn-${pal.id}`}
+                          onClick={() => {
+                            setIsDesignPlanApplied(false);
+                            setTypography((prev) =>
+                              prev.useCustomTextColors ? { ...prev, useCustomTextColors: false } : prev
+                            );
+                            setBriefing((prev) => ({
+                              ...prev,
+                              paletteId: pal.id,
+                              customColors: {
+                                bg: pal.bg,
+                                text: pal.text,
+                                accent: pal.accent,
+                              },
+                            }));
+                          }}
+                          className={`min-h-[42px] p-2 rounded-lg border text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
+                            selected
+                              ? 'bg-slate-800 border-emerald-400/70 text-slate-100'
+                              : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <span className="flex items-center shrink-0">
+                            <span
+                              className="w-4 h-4 rounded-l-sm border border-white/10"
+                              style={{ backgroundColor: pal.bg }}
+                            />
+                            <span
+                              className="w-4 h-4 rounded-r-sm border border-white/10"
+                              style={{ backgroundColor: pal.accent }}
+                            />
+                          </span>
+                          <span className="text-xs font-medium truncate" title={pal.name}>
+                            {pal.name}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
@@ -3406,13 +4371,14 @@ export default function App() {
                         <input
                           type="color"
                           value={briefing.customColors.bg}
-                          onChange={(e) =>
-                            setBriefing({
-                              ...briefing,
+                          onChange={(e) => {
+                            setIsDesignPlanApplied(false);
+                            setBriefing((prev) => ({
+                              ...prev,
                               paletteId: 'custom',
-                              customColors: { ...briefing.customColors, bg: e.target.value },
-                            })
-                          }
+                              customColors: { ...prev.customColors, bg: e.target.value },
+                            }));
+                          }}
                           className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
                         />
                         <span>Fundo</span>
@@ -3421,13 +4387,14 @@ export default function App() {
                         <input
                           type="color"
                           value={briefing.customColors.text}
-                          onChange={(e) =>
-                            setBriefing({
-                              ...briefing,
+                          onChange={(e) => {
+                            setIsDesignPlanApplied(false);
+                            setBriefing((prev) => ({
+                              ...prev,
                               paletteId: 'custom',
-                              customColors: { ...briefing.customColors, text: e.target.value },
-                            })
-                          }
+                              customColors: { ...prev.customColors, text: e.target.value },
+                            }));
+                          }}
                           className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
                         />
                         <span>Texto</span>
@@ -3436,19 +4403,36 @@ export default function App() {
                         <input
                           type="color"
                           value={briefing.customColors.accent}
-                          onChange={(e) =>
-                            setBriefing({
-                              ...briefing,
+                          onChange={(e) => {
+                            setIsDesignPlanApplied(false);
+                            setBriefing((prev) => ({
+                              ...prev,
                               paletteId: 'custom',
-                              customColors: { ...briefing.customColors, accent: e.target.value },
-                            })
-                          }
+                              customColors: { ...prev.customColors, accent: e.target.value },
+                            }));
+                          }}
                           className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
                         />
                         <span>Destaque</span>
                       </label>
                     </div>
                   </div>
+
+                  {/* DNA da Marca (Etapas 1-5: captura, edição, aplicação, WCAG, rollback e gestão local de marcas) */}
+                  <BrandDnaPanel
+                    activePaletteId={briefing.paletteId}
+                    appliedPaletteName={appliedBrandPaletteName}
+                    appliedContrastRatio={appliedBrandContrastRatio}
+                    hasRollbackSnapshot={Boolean(brandDnaRollback)}
+                    wcagAlert={brandDnaWcagAlert}
+                    savedBrands={savedBrandDnas}
+                    onApplyToArt={handleApplyBrandDnaToArt}
+                    onRollbackColors={handleRollbackBrandDnaColors}
+                    onAutoFixContrast={handleAutoFixBrandDnaContrast}
+                    onSaveBrand={handleSaveBrandDna}
+                    onDeleteBrand={handleDeleteBrandDna}
+                    onImportBrands={handleImportBrandDnas}
+                  />
                 </div>
               </div>
             </section>
@@ -3529,6 +4513,7 @@ export default function App() {
             onApplyBodySuggestion={handleApplyBodySuggestion}
             onUpdateSlideText={handleUpdateSlideText}
             onUpdateSlidePlacement={handleUpdateSlidePlacement}
+            onUpdateSlideQrCode={handleUpdateSlideQrCode}
             onApplyPlacementToAllSlides={handleApplyPlacementToAllSlides}
             onUploadSlideImage={handleUploadSlideImageFile}
             onApplyLocalImageToAllSlides={handleApplyLocalImageToAllSlides}
@@ -3552,25 +4537,36 @@ export default function App() {
             ETAPA 5: AUDITORIA QA NÍVEL 100
            ============================================================ */}
         {activeStep === 'audit' && (
-          <CarouselDecisionAuditPanel
-            report={decisionReport}
-            isEvaluating={isEvaluatingDecisions}
-            isOptimizing={isOptimizingFromAudit}
-            error={decisionError}
-            lastOptimizationSummary={lastOptimizationSummary}
-            qualityMeta={qualityMeta}
-            hookAlternatives={hookAlternatives}
-            briefing={briefing}
-            slides={carouselResult.slides}
-            slideCount={carouselResult.slides.length}
-            hasGlobalBackgroundImage={Boolean(briefing.globalBackgroundImageDataUrl)}
-            onEvaluate={handleEvaluateCarouselDecisions}
-            onOptimizeWithAI={handleOptimizeFromAudit}
-            onApplyHookAlternative={handleApplyHookAlternative}
-            onSpeakText={speakText}
-            onJumpToEditSlide={handleJumpToEditSlide}
-            onNotify={setStatusBanner}
-          />
+          <StudioErrorBoundary inline sectionTitle="Auditoria QA (Marketing 4.0)">
+            <CarouselDecisionAuditPanel
+              report={decisionReport}
+              isEvaluating={isEvaluatingDecisions}
+              isOptimizing={isOptimizingFromAudit}
+              polishingSlideId={polishingSlideId}
+              isBatchPolishingWeakSlides={isBatchPolishingWeakSlides}
+              canRollbackAudit={Boolean(auditRollbackSnapshot)}
+              auditComparison={auditComparison}
+              error={decisionError}
+              lastOptimizationSummary={lastOptimizationSummary}
+              qualityMeta={qualityMeta}
+              hookAlternatives={hookAlternatives}
+              briefing={briefing}
+              slides={carouselResult.slides}
+              caption={carouselResult.caption}
+              slideCount={carouselResult.slides.length}
+              hasGlobalBackgroundImage={Boolean(briefing.globalBackgroundImageDataUrl)}
+              onEvaluate={handleEvaluateCarouselDecisions}
+              onOptimizeWithAI={handleOptimizeFromAudit}
+              onPolishSingleSlide={handlePolishSingleSlide}
+              onPolishWeakSlidesBatch={handlePolishWeakSlidesBatch}
+              onRollbackAudit={handleRollbackAuditOptimization}
+              onRevertSingleComparisonSlide={handleRevertSingleComparisonSlide}
+              onApplyHookAlternative={handleApplyHookAlternative}
+              onSpeakText={speakText}
+              onJumpToEditSlide={handleJumpToEditSlide}
+              onNotify={setStatusBanner}
+            />
+          </StudioErrorBoundary>
         )}
 
         {/* ============================================================

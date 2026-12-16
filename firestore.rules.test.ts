@@ -50,9 +50,14 @@ test('firestore.rules enforces all Eight Pillars and guards every collection dec
   assert.ok(RULES_TEXT.includes('incoming().updatedAt == request.time'));
   // 8: Path Variable Hardening (isValidId)
   assert.ok(RULES_TEXT.includes("id.matches('^[a-zA-Z0-9_\\\\-]+$')"));
-  // 9 & 10: Volumetric string limits and total array guarding
+  // 9 & 10: Volumetric string limits and complete per-element array guarding (all 12 slides & 30 hashtags)
   assert.ok(RULES_TEXT.includes('c.slides.size() >= 2 && c.slides.size() <= 12 && c.slides[0] is map'));
+  assert.ok(RULES_TEXT.includes('function isValidSlideMap(s)'));
+  assert.ok(RULES_TEXT.includes('isValidSlideAt(c.slides, 11)'));
   assert.ok(RULES_TEXT.includes('c.hashtags.size() <= 30'));
+  assert.ok(RULES_TEXT.includes('isValidHashtagAt(c.hashtags, 29)'));
+  assert.ok(RULES_TEXT.includes('data.designPlan.keys().size() <= 30'));
+  assert.ok(RULES_TEXT.includes('data.defaultPlacement.keys().size() <= 20'));
   // 11: Master Gate on subcollection ops
   assert.ok(RULES_TEXT.includes('hasParentUser(userId)'));
   // 12: PII directory enumeration blocked (no list on /users) + Secure List Queries + LGPD verified owner delete

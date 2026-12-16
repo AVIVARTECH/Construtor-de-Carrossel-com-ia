@@ -183,6 +183,57 @@ export function getTextPlacementZoneSpec(zone: TextPlacementZoneId): TextPlaceme
   );
 }
 
+export const QUICK_TEXT_PLACEMENT_CYCLE: TextPlacementZoneId[] = [
+  'top-center',
+  'middle-center',
+  'bottom-center',
+  'bottom-left',
+  'top-left',
+];
+
+/**
+ * Cycles through the most practical editorial text positions with a single click,
+ * preserving boxWidth/backdropMode while resetting manual offsets and returning
+ * to default studio layout (`undefined`) at the end of the cycle.
+ */
+export function getNextQuickTextPlacement(
+  current?: SlideTextPlacement
+): SlideTextPlacement | undefined {
+  if (!current) {
+    return {
+      zone: QUICK_TEXT_PLACEMENT_CYCLE[0],
+      textAlign: 'auto',
+      boxWidth: 'auto',
+      backdropMode: 'auto',
+      offsetXPercent: 0,
+      offsetYPercent: 0,
+    };
+  }
+
+  const currentIdx = QUICK_TEXT_PLACEMENT_CYCLE.indexOf(current.zone);
+  if (currentIdx === -1) {
+    return {
+      ...current,
+      zone: QUICK_TEXT_PLACEMENT_CYCLE[0],
+      textAlign: 'auto',
+      offsetXPercent: 0,
+      offsetYPercent: 0,
+    };
+  }
+
+  if (currentIdx >= QUICK_TEXT_PLACEMENT_CYCLE.length - 1) {
+    return undefined;
+  }
+
+  return {
+    ...current,
+    zone: QUICK_TEXT_PLACEMENT_CYCLE[currentIdx + 1],
+    textAlign: 'auto',
+    offsetXPercent: 0,
+    offsetYPercent: 0,
+  };
+}
+
 export function clampOffsetPercent(value: number | undefined): number {
   if (typeof value !== 'number' || Number.isNaN(value)) return 0;
   return Math.max(-15, Math.min(15, Math.round(value)));

@@ -457,6 +457,7 @@ function openStudioDB(): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -473,6 +474,8 @@ async function idbGet<T>(key: string): Promise<T | null> {
       const req = store.get(key);
       req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
       req.onerror = () => resolve(null);
+      tx.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -489,6 +492,8 @@ async function idbSet<T>(key: string, value: T): Promise<boolean> {
       const req = store.put(value, key);
       req.onsuccess = () => resolve(true);
       req.onerror = () => resolve(false);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     } catch {
       resolve(false);
     }
@@ -596,3 +601,54 @@ export async function loadPersistedStudioState(): Promise<{
     backend: 'memory',
   };
 }
+
+/**
+ * Shared key-value persistence helper using the exact same Studio IndexedDB store
+ * with automatic localStorage fallback.
+ */
+export async function writeStudioKv<T>(key: string, value: T): Promise<StorageBackendUsed> {
+  const idbOk = await idbSet(key, value);
+  if (idbOk) {
+    // Also mirror lightweight JSON into localStorage when available for resilient instant access
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(value));
+      } catch {
+        // Ignore quota limits on secondary mirror
+      }
+    }
+    return 'indexeddb';
+  }
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(value));
+      return 'localstorage';
+    } catch {
+      // Fall through to memory
+    }
+  }
+
+  return 'memory';
+}
+
+export async function readStudioKv<T>(key: string): Promise<T | null> {
+  const idbVal = await idbGet<T>(key);
+  if (idbVal !== null) {
+    return idbVal;
+  }
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        return JSON.parse(raw) as T;
+      }
+    } catch {
+      // Ignore corrupt localStorage entry
+    }
+  }
+
+  return null;
+}
+

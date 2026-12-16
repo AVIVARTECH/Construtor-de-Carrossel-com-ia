@@ -124,18 +124,22 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
 
   const handleEmailFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (mode === 'login') {
-      const signed = await signInWithEmail(email, password);
-      if (signed) {
-        setPassword('');
+    try {
+      if (mode === 'login') {
+        const signed = await signInWithEmail(email, password);
+        if (signed) {
+          setPassword('');
+        }
+      } else if (mode === 'register') {
+        const created = await signUpWithEmail(name, email, password);
+        if (created) {
+          setPassword('');
+        }
+      } else {
+        await sendPasswordReset(email);
       }
-    } else if (mode === 'register') {
-      const created = await signUpWithEmail(name, email, password);
-      if (created) {
-        setPassword('');
-      }
-    } else {
-      await sendPasswordReset(email);
+    } catch {
+      // Handled inside FirebaseAuthContext state
     }
   };
 

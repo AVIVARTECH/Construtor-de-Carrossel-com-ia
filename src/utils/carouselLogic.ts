@@ -1,4 +1,5 @@
 import type { SlideTextPlacement } from './textPlacementLogic';
+import type { SlideQrCodeConfig } from './qrCodeLogic';
 
 export type PlatformId =
   | 'instagram'
@@ -144,6 +145,7 @@ export interface SlideItem {
   customImageDataUrl?: string | null;
   customImageName?: string | null;
   textPlacement?: SlideTextPlacement;
+  ctaQrCode?: SlideQrCodeConfig;
 }
 
 export interface GeneratedCarouselResult {
@@ -555,7 +557,7 @@ export function getActiveColors(briefing: CarouselBriefing): {
   muted: string;
   accent: string;
 } {
-  if (briefing.paletteId === 'custom') {
+  if (briefing.paletteId === 'custom' || briefing.paletteId.startsWith('brand-dna-')) {
     return {
       bg: briefing.customColors.bg,
       surface: briefing.customColors.bg,

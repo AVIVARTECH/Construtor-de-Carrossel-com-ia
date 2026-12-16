@@ -192,6 +192,105 @@ export const TYPOGRAPHY_HIERARCHY_PRESETS: TypographyHierarchyPreset[] = [
   },
 ];
 
+export interface CuratedHeadlineFontPreset {
+  id: string;
+  label: string;
+  vibe: string;
+  headingFont: string;
+  headingWeight: number;
+  headingSizeScale: number;
+  letterSpacingPx: number;
+  headingUppercase: boolean;
+}
+
+export const CURATED_HEADLINE_FONT_PRESETS: CuratedHeadlineFontPreset[] = [
+  {
+    id: 'editorial_playfair',
+    label: 'Editorial Luxo',
+    vibe: 'Serifa Clássica',
+    headingFont: 'Playfair Display',
+    headingWeight: 700,
+    headingSizeScale: 1.18,
+    letterSpacingPx: -0.4,
+    headingUppercase: false,
+  },
+  {
+    id: 'impacto_bricolage',
+    label: 'Impacto Moderno',
+    vibe: 'Display Autoral',
+    headingFont: 'Bricolage Grotesque',
+    headingWeight: 800,
+    headingSizeScale: 1.12,
+    letterSpacingPx: -0.8,
+    headingUppercase: false,
+  },
+  {
+    id: 'poster_bebas',
+    label: 'Poster Alto Impacto',
+    vibe: 'Condensada Caps',
+    headingFont: 'Bebas Neue',
+    headingWeight: 400,
+    headingSizeScale: 1.3,
+    letterSpacingPx: 1.2,
+    headingUppercase: true,
+  },
+  {
+    id: 'fashion_bodoni',
+    label: 'Revista Alta Moda',
+    vibe: 'Serifa Contraste',
+    headingFont: 'Bodoni Moda',
+    headingWeight: 700,
+    headingSizeScale: 1.2,
+    letterSpacingPx: -0.2,
+    headingUppercase: false,
+  },
+  {
+    id: 'vanguarda_syne',
+    label: 'Vanguarda Criativa',
+    vibe: 'Display Geométrica',
+    headingFont: 'Syne',
+    headingWeight: 800,
+    headingSizeScale: 1.14,
+    letterSpacingPx: -0.8,
+    headingUppercase: false,
+  },
+  {
+    id: 'tech_space',
+    label: 'Tech Precisão',
+    vibe: 'Sans Geométrica',
+    headingFont: 'Space Grotesk',
+    headingWeight: 700,
+    headingSizeScale: 1.1,
+    letterSpacingPx: -0.6,
+    headingUppercase: false,
+  },
+];
+
+export function applyCuratedHeadlineFontPreset(
+  current: TypographySettings,
+  preset: CuratedHeadlineFontPreset
+): TypographySettings {
+  return {
+    ...current,
+    headingFont: preset.headingFont,
+    headingWeight: preset.headingWeight,
+    headingSizeScale: preset.headingSizeScale,
+    letterSpacingPx: preset.letterSpacingPx,
+    headingUppercase: preset.headingUppercase,
+  };
+}
+
+export function getNextCuratedHeadlineFontPreset(
+  currentHeadingFont: string
+): CuratedHeadlineFontPreset {
+  const normalized = (currentHeadingFont || '').trim().toLowerCase();
+  const idx = CURATED_HEADLINE_FONT_PRESETS.findIndex(
+    (p) => p.headingFont.toLowerCase() === normalized
+  );
+  if (idx === -1) return CURATED_HEADLINE_FONT_PRESETS[0];
+  return CURATED_HEADLINE_FONT_PRESETS[(idx + 1) % CURATED_HEADLINE_FONT_PRESETS.length];
+}
+
 export interface FontPairingSuggestion {
   id: string;
   name: string;
@@ -509,6 +608,67 @@ export function getContrastLabel(ratio: number): { label: string; tone: 'good' |
   if (ratio >= 4.5) return { label: 'AA Ideal', tone: 'good' };
   if (ratio >= 3) return { label: 'AA Títulos Grandes', tone: 'warn' };
   return { label: 'Baixo Contraste', tone: 'low' };
+}
+
+/**
+ * Alpha-composites a background/scrim hex color at `opacity` (0..1) over an underlying
+ * photo/canvas surface color to compute the real effective background color behind text.
+ */
+export function blendHexWithOpacity(
+  overlayHex: string,
+  opacity: number,
+  underlayHex: string = '#E2E8F0'
+): string {
+  const alpha = clamp(opacity, 0, 1);
+  const fg = hexToRgb(overlayHex);
+  const bg = hexToRgb(underlayHex);
+  const r = fg.r * alpha + bg.r * (1 - alpha);
+  const g = fg.g * alpha + bg.g * (1 - alpha);
+  const b = fg.b * alpha + bg.b * (1 - alpha);
+  return rgbToHex(r, g, b);
+}
+
+export interface HeadingWcagEvaluation {
+  compositeBgHex: string;
+  underlayHex: string;
+  opacity: number;
+  ratio: number;
+  passAALarge: boolean;
+  passAANormal: boolean;
+  passAAA: boolean;
+  verdict: string;
+  tone: 'good' | 'warn' | 'low';
+}
+
+/**
+ * Evaluates WCAG 2.1 compliance between a heading font color and a background/scrim
+ * at a given opacity (0..1). When no underlayHex is passed, selects the opposing worst-case
+ * photographic backdrop brightness so opacity drops honestly reflect legibility risk.
+ */
+export function evaluateHeadingContrastAtOpacity(params: {
+  headingHex: string;
+  backgroundHex: string;
+  opacity: number;
+  underlayHex?: string;
+}): HeadingWcagEvaluation {
+  const alpha = clamp(params.opacity, 0, 1);
+  const headingLum = relativeLuminance(params.headingHex);
+  const underlayHex = params.underlayHex || (headingLum > 0.45 ? '#E2E8F0' : '#1E293B');
+  const compositeBgHex = blendHexWithOpacity(params.backgroundHex, alpha, underlayHex);
+  const ratio = getContrastRatio(params.headingHex, compositeBgHex);
+  const { label, tone } = getContrastLabel(ratio);
+
+  return {
+    compositeBgHex,
+    underlayHex,
+    opacity: alpha,
+    ratio,
+    passAALarge: ratio >= 3,
+    passAANormal: ratio >= 4.5,
+    passAAA: ratio >= 7,
+    verdict: label,
+    tone,
+  };
 }
 
 /**

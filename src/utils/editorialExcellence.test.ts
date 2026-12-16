@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import {
   countWords,
   extractPromisedNumberFromText,
+  resolveNumericalPromiseContract,
   analyzeCarouselHeuristics,
   selectBestCarouselCandidate,
   needsExcellenceRefinement,
   type EvaluatedCarouselCandidate,
 } from './editorialExcellence.ts';
 import { DEFAULT_BRIEFING, buildDeterministicCarousel } from './carouselLogic.ts';
-import type { CarouselDecisionReport } from './decisionLogic.ts';
+import {
+  EVALUATOR_CONTRACT_VERSION,
+  EVALUATION_THRESHOLDS,
+  type CarouselDecisionReport,
+} from './decisionLogic.ts';
 
 function makeReport(overrides: Partial<CarouselDecisionReport>): CarouselDecisionReport {
   return {
@@ -47,7 +52,20 @@ test('countWords and extractPromisedNumberFromText parse Brazilian Portuguese co
   assert.equal(extractPromisedNumberFromText('Tema sem número específico'), null);
 });
 
-test('analyzeCarouselHeuristics flags weak cover patterns, abstract middle clichés, and generic final CTA slides', () => {
+test('resolveNumericalPromiseContract enforces 1 idea per middle slide and dedicated CTA without cramming', () => {
+  const mismatch = resolveNumericalPromiseContract(5, 6);
+  assert.equal(mismatch.hasMismatch, true);
+  assert.equal(mismatch.middleSlidesAvailable, 4);
+  assert.equal(mismatch.recommendedSlideCount, 7);
+  assert.match(mismatch.guidance || '', /CTA dedicado|1 ideia|slide/i);
+
+  const satisfied = resolveNumericalPromiseContract(5, 7);
+  assert.equal(satisfied.hasMismatch, false);
+  assert.equal(satisfied.middleSlidesAvailable, 5);
+  assert.equal(satisfied.guidance, null);
+});
+
+test('analyzeCarouselHeuristics exposes deterministic provenance and flags weak cover, clichés, and generic CTA', () => {
   const analysis = analyzeCarouselHeuristics(DEFAULT_BRIEFING, [
     {
       id: 'slide-1',
@@ -78,27 +96,29 @@ test('analyzeCarouselHeuristics flags weak cover patterns, abstract middle clich
     },
   ]);
 
+  assert.equal(analysis.evaluatorVersion, EVALUATOR_CONTRACT_VERSION);
+  assert.equal(analysis.scoreOrigin, 'deterministic_heuristic_estimate');
   assert.equal(analysis.hasWeakCoverPattern, true);
   assert.equal(analysis.hasGenericFinalSlide, true);
   assert.ok(analysis.clicheCount >= 3);
   assert.ok(analysis.priorityFixes.length >= 3);
 });
 
-test('selectBestCarouselCandidate picks the higher-scoring refined pass and needsExcellenceRefinement triggers below 86%', () => {
+test('selectBestCarouselCandidate picks the higher-scoring refined pass and needsExcellenceRefinement follows canonical thresholds', () => {
   const demo = buildDeterministicCarousel(DEFAULT_BRIEFING);
   const weak = makeReport({});
   const strong = makeReport({
-    overallScorePercent: 91,
+    overallScorePercent: EVALUATION_THRESHOLDS.refinementOverallTarget,
     rubrics: [
-      { id: 'hook_strength', label: 'Gancho', description: '', score: 3.6, maxScore: 4, normalizedPercent: 90, topKey: 'excelente', topLabel: 'Excelente', confidence: 0.7, levels: [] },
-      { id: 'narrative_flow', label: 'Narrativa', description: '', score: 3.6, maxScore: 4, normalizedPercent: 90, topKey: 'excelente', topLabel: 'Excelente', confidence: 0.7, levels: [] },
-      { id: 'clarity_scannability', label: 'Clareza', description: '', score: 3.7, maxScore: 4, normalizedPercent: 93, topKey: 'excelente', topLabel: 'Exemplar', confidence: 0.7, levels: [] },
-      { id: 'conversion_potential', label: 'Conversão', description: '', score: 3.6, maxScore: 4, normalizedPercent: 90, topKey: 'excelente', topLabel: 'Excepcional', confidence: 0.7, levels: [] },
+      { id: 'hook_5_seconds', label: 'Gancho', description: '', score: 3.4, maxScore: 4, normalizedPercent: 85, topKey: 'excelente', topLabel: 'Excelente', confidence: 0.7, levels: [] },
+      { id: 'narrative_flow', label: 'Narrativa', description: '', score: 3.4, maxScore: 4, normalizedPercent: 85, topKey: 'excelente', topLabel: 'Excelente', confidence: 0.7, levels: [] },
+      { id: 'clarity_scannability', label: 'Clareza', description: '', score: 3.5, maxScore: 4, normalizedPercent: 88, topKey: 'excelente', topLabel: 'Exemplar', confidence: 0.7, levels: [] },
+      { id: 'conversion_potential', label: 'Conversão', description: '', score: 3.4, maxScore: 4, normalizedPercent: 85, topKey: 'excelente', topLabel: 'Excepcional', confidence: 0.7, levels: [] },
     ],
     slideScores: [
-      { slideId: 'slide-1', slideNumber: 1, headline: 'Capa', impactScore: 2.8, maxImpactScore: 3, impactPercent: 93, impactLabel: 'Destaque', impactConfidence: 0.8, roleKey: 'capa_gancho', roleLabel: 'Capa', roleConfidence: 0.9 },
-      { slideId: 'slide-5', slideNumber: 5, headline: 'Forte', impactScore: 2.7, maxImpactScore: 3, impactPercent: 90, impactLabel: 'Destaque', impactConfidence: 0.8, roleKey: 'insight_valor', roleLabel: 'Insight', roleConfidence: 0.9 },
-      { slideId: 'slide-6', slideNumber: 6, headline: 'Final', impactScore: 2.8, maxImpactScore: 3, impactPercent: 93, impactLabel: 'Destaque', impactConfidence: 0.8, roleKey: 'chamada_acao', roleLabel: 'CTA', roleConfidence: 0.9 },
+      { slideId: 'slide-1', slideNumber: 1, headline: 'Capa', impactScore: 2.6, maxImpactScore: 3, impactPercent: 87, impactLabel: 'Destaque', impactConfidence: 0.8, roleKey: 'capa_gancho', roleLabel: 'Capa', roleConfidence: 0.9 },
+      { slideId: 'slide-5', slideNumber: 5, headline: 'Forte', impactScore: 2.5, maxImpactScore: 3, impactPercent: 83, impactLabel: 'Destaque', impactConfidence: 0.8, roleKey: 'insight_valor', roleLabel: 'Insight', roleConfidence: 0.9 },
+      { slideId: 'slide-6', slideNumber: 6, headline: 'Final', impactScore: 2.6, maxImpactScore: 3, impactPercent: 87, impactLabel: 'Destaque', impactConfidence: 0.8, roleKey: 'chamada_acao', roleLabel: 'CTA', roleConfidence: 0.9 },
     ],
   });
 

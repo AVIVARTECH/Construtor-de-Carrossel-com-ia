@@ -188,8 +188,13 @@ export const TypographyStudioPanel: React.FC<TypographyStudioPanelProps> = ({
   const activePalette = getActiveColors(briefing);
   const visualStyleSpec = getVisualStyleSpec(briefing.visualStyle);
 
-  const effectiveBg = adjustColorTonality(activePalette.bg, typography.tonality);
-  const rawHeadingColor = typography.useCustomTextColors ? typography.headingColor : activePalette.text;
+  const baseBgHex = designPlan ? designPlan.colors.bgColor : activePalette.bg;
+  const effectiveBg = adjustColorTonality(baseBgHex, typography.tonality);
+  const rawHeadingColor = typography.useCustomTextColors
+    ? typography.headingColor
+    : designPlan
+    ? designPlan.colors.headingColor
+    : activePalette.text;
   const effectiveHeadingColor = adjustColorTonality(rawHeadingColor, {
     hueShift: typography.tonality.hueShift,
     saturation: typography.tonality.saturation,
@@ -1247,6 +1252,7 @@ export const TypographyStudioPanel: React.FC<TypographyStudioPanelProps> = ({
                 briefing={briefing}
                 typography={typography}
                 designPlan={designPlan}
+                onChangeTypography={onChangeTypography}
               />
             </div>
           )}

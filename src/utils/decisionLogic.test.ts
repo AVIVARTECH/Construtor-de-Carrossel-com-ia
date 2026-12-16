@@ -15,10 +15,19 @@ import {
   buildCarouselDecisionInput,
   hasAuditPendingItems,
   buildAuditOptimizationDirectives,
+  detectDeadlySins,
+  getSlidesBelowScoreThreshold,
+  assessSlideMarketing40Urgency,
+  computeWordDiffSegments,
+  buildAuditBeforeAfterComparison,
   type CarouselDecisionReport,
   type SlideDecisionScore,
 } from './decisionLogic.ts';
-import { DEFAULT_BRIEFING, buildDeterministicCarousel } from './carouselLogic.ts';
+import {
+  DEFAULT_BRIEFING,
+  buildDeterministicCarousel,
+  type SlideItem,
+} from './carouselLogic.ts';
 
 test('normalizeRubricScore maps 0..maxScore accurately to 0..100', () => {
   assert.equal(normalizeRubricScore(0, 5), 0);
@@ -228,3 +237,687 @@ test('hasAuditPendingItems and buildAuditOptimizationDirectives detect failing c
   };
   assert.equal(hasAuditPendingItems(strongReport), false);
 });
+
+test('Marketing 4.0 engine exposes 6 professional Kotler rubrics and enforces Golden Publish Rule', async () => {
+  const {
+    detectDeadlySins,
+    enforceGoldenPublishRule,
+    resolveFiveAStageForSlide,
+    buildSlideCriticalDiagnosis,
+    buildAuditBeforeAfterComparison,
+  } = await import('./decisionLogic.ts');
+
+  assert.equal(CAROUSEL_RUBRIC_SPECS.length, 6);
+  assert.deepEqual(
+    CAROUSEL_RUBRIC_SPECS.map((r) => r.id),
+    [
+      'hook_strength',
+      'narrative_flow',
+      'human_centricity',
+      'wow_factor',
+      'conversion_clarity_mobile',
+      'deadly_sins_detector',
+    ]
+  );
+
+  // Detect clichés, robotic corporate tone, and ad-like covers
+  const flawedSlides = [
+    {
+      id: 's1',
+      slideNumber: 1,
+      kicker: 'CAPA',
+      headline: 'Como dobrar vendas com nossa solução inovadora',
+      body: 'Aproveite nossa oferta e elimine o ruído hoje.',
+      visualPrompt: '',
+      designTip: '',
+    },
+    {
+      id: 's2',
+      slideNumber: 2,
+      kicker: 'PASSO 01',
+      headline: 'Otimize seus processos',
+      body: 'Objetivo: resultados reais com clareza.',
+      visualPrompt: '',
+      designTip: '',
+    },
+    {
+      id: 's3',
+      slideNumber: 3,
+      kicker: 'FIM',
+      headline: 'Conclusão',
+      body: 'Obrigado por ler até aqui.',
+      visualPrompt: '',
+      designTip: '',
+    },
+  ];
+
+  const sins = detectDeadlySins(DEFAULT_BRIEFING, flawedSlides);
+  assert.ok(sins.length >= 4, 'Should flag cover, cliché, robotic tone, briefing label, and weak CTA');
+
+  // Golden Rule MUST prohibit "Exportar e Publicar" if overall < 85% OR any slide < 80%
+  const blockedBySlideFloor = enforceGoldenPublishRule({
+    evaluatedAt: new Date().toISOString(),
+    overallScorePercent: 88,
+    usedVisualImage: false,
+    voiceSummary: '',
+    checks: [
+      {
+        id: 'ready_to_publish',
+        label: 'Pronto',
+        description: 'Pronto',
+        answer: 'yes',
+        yesProbability: 0.9,
+        noProbability: 0.1,
+        confidence: 0.9,
+        passed: true,
+        threshold: 0.7,
+      },
+    ],
+    categories: [
+      {
+        id: 'recommended_next_action',
+        label: 'Próxima Ação',
+        description: 'Ação',
+        selectedKey: 'pronto_para_exportar',
+        selectedLabel: 'Exportar e Publicar',
+        confidence: 0.88,
+        probabilities: [{ key: 'pronto_para_exportar', label: 'Exportar e Publicar', probability: 0.88 }],
+      },
+    ],
+    rubrics: CAROUSEL_RUBRIC_SPECS.map((spec) => ({
+      id: spec.id,
+      label: spec.label,
+      description: spec.description,
+      score: 3.5,
+      maxScore: 4,
+      normalizedPercent: 88,
+      topKey: 'forte',
+      topLabel: 'Forte',
+      confidence: 0.85,
+      levels: [],
+    })),
+    slideScores: [
+      {
+        slideId: 's1',
+        slideNumber: 1,
+        headline: 'Capa ok',
+        impactScore: 2.8,
+        maxImpactScore: 3,
+        impactPercent: 93,
+        impactLabel: 'Destaque',
+        impactConfidence: 0.9,
+        roleKey: 'capa_gancho',
+        roleLabel: 'Capa / Gancho',
+        roleConfidence: 0.9,
+      },
+      {
+        slideId: 's2',
+        slideNumber: 2,
+        headline: 'Slide fraco',
+        impactScore: 2.1,
+        maxImpactScore: 3,
+        impactPercent: 72,
+        impactLabel: 'Regular',
+        impactConfidence: 0.8,
+        roleKey: 'insight_valor',
+        roleLabel: 'Insight / Valor',
+        roleConfidence: 0.8,
+      },
+    ],
+  });
+
+  assert.equal(blockedBySlideFloor.goldenRuleBlockedExport, true);
+  assert.notEqual(
+    blockedBySlideFloor.categories[0].selectedKey,
+    'pronto_para_exportar',
+    'Golden Rule must block Exportar e Publicar when any slide is below 80%'
+  );
+  assert.equal(blockedBySlideFloor.checks[0].passed, false);
+
+  // 5As progression and critical diagnosis
+  assert.equal(resolveFiveAStageForSlide(0, 5, 'capa_gancho').key, 'assimilacao');
+  assert.equal(resolveFiveAStageForSlide(1, 5, 'insight_valor').key, 'atracao');
+  assert.equal(resolveFiveAStageForSlide(2, 5, 'prova_exemplo').key, 'arguicao');
+  assert.equal(resolveFiveAStageForSlide(3, 5, 'chamada_acao').key, 'acao');
+  assert.equal(resolveFiveAStageForSlide(4, 5, 'chamada_acao').key, 'apologia');
+
+  const diag = buildSlideCriticalDiagnosis({
+    slide: flawedSlides[0],
+    slideIndex: 0,
+    totalSlides: 3,
+    impactPercent: 60,
+    fiveAStageKey: 'assimilacao',
+    slideSins: sins.filter((s) => s.slideNumber === 1),
+  });
+  assert.ok(diag.includes('Pecado mortal detectado'));
+
+  const diff = buildAuditBeforeAfterComparison({
+    mode: 'full_optimization',
+    beforeSlides: flawedSlides,
+    afterSlides: [
+      { ...flawedSlides[0], headline: 'Novo Gancho Forte em 5 Segundos' },
+      flawedSlides[1],
+      flawedSlides[2],
+    ],
+    beforeReport: blockedBySlideFloor,
+    afterReport: { ...blockedBySlideFloor, overallScorePercent: 94, deadlySins: [] },
+    cycles: [
+      {
+        cycle: 1,
+        focusTitle: 'Eliminação de Pecados Mortais',
+        scoreBefore: 72,
+        scoreAfter: 94,
+        improvements: ['Clichês removidos'],
+      },
+    ],
+  });
+  assert.equal(diff.slideDiffs.filter((d) => d.changed).length, 1);
+  assert.equal(diff.afterOverallPercent, 94);
+});
+
+test('3-cycle orchestration comparison tracks all 3 cycles, weakest-slide progression, and deadly sin elimination', () => {
+  const beforeSlides: SlideItem[] = [
+    {
+      id: 's1',
+      slideNumber: 1,
+      kicker: 'CAPA',
+      headline: 'Como dobrar vendas com nossa solução inovadora',
+      body: 'Aproveite hoje mesmo.',
+      visualPrompt: '',
+      designTip: '',
+    },
+    {
+      id: 's2',
+      slideNumber: 2,
+      kicker: 'PASSO 1',
+      headline: 'Otimize processos internos',
+      body: 'Gere resultados extraordinários com clareza.',
+      visualPrompt: '',
+      designTip: '',
+    },
+  ];
+  const afterSlides: SlideItem[] = [
+    {
+      ...beforeSlides[0],
+      headline: 'Você Perde 11h/Semana Por Fazer Orçamento Manual',
+      body: 'Veja o fluxo em 3 minutos que corta retrabalho sem perder qualidade.',
+    },
+    {
+      ...beforeSlides[1],
+      headline: 'Proposta Pronta em 90 Segundos no Celular',
+      body: 'Use um roteiro com 4 perguntas fixas para fechar 3x mais rápido.',
+    },
+  ];
+
+  const baseReport: CarouselDecisionReport = {
+    evaluatedAt: new Date().toISOString(),
+    overallScorePercent: 68,
+    checks: [],
+    categories: [],
+    rubrics: [],
+    slideScores: [
+      {
+        slideId: 's1',
+        slideNumber: 1,
+        headline: beforeSlides[0].headline,
+        impactScore: 1.8,
+        maxImpactScore: 3,
+        impactPercent: 60,
+        impactLabel: 'Regular',
+        impactConfidence: 0.8,
+        roleKey: 'capa_gancho',
+        roleLabel: 'Capa / Gancho',
+        roleConfidence: 0.9,
+      },
+      {
+        slideId: 's2',
+        slideNumber: 2,
+        headline: beforeSlides[1].headline,
+        impactScore: 2.0,
+        maxImpactScore: 3,
+        impactPercent: 67,
+        impactLabel: 'Regular',
+        impactConfidence: 0.8,
+        roleKey: 'insight_valor',
+        roleLabel: 'Insight / Valor',
+        roleConfidence: 0.8,
+      },
+    ],
+    deadlySins: detectDeadlySins(DEFAULT_BRIEFING, beforeSlides),
+    voiceSummary: '',
+    usedVisualImage: false,
+  };
+
+  const afterReport: CarouselDecisionReport = {
+    ...baseReport,
+    overallScorePercent: 93,
+    slideScores: baseReport.slideScores.map((sc, i) => ({
+      ...sc,
+      headline: afterSlides[i].headline,
+      impactScore: 2.8,
+      impactPercent: 93,
+      impactLabel: 'Destaque',
+    })),
+    deadlySins: [],
+  };
+
+  const comparison = buildAuditBeforeAfterComparison({
+    mode: 'full_optimization',
+    beforeSlides,
+    afterSlides,
+    beforeReport: baseReport,
+    afterReport,
+    cycles: [
+      {
+        cycle: 1,
+        focusTitle: 'Eliminação de Pecados Mortais e Correção de Slides < 85%',
+        scoreBefore: 68,
+        scoreAfter: 82,
+        improvements: ['Clichês e tom corporativo removidos'],
+      },
+      {
+        cycle: 2,
+        focusTitle: 'Injeção de Fator UAU!, Dados/Mecanismos, Gancho 5s e CTA',
+        scoreBefore: 82,
+        scoreAfter: 90,
+        improvements: ['Gancho 5s e mecanismo numérico aplicados'],
+      },
+      {
+        cycle: 3,
+        focusTitle: 'Lapidação de Microcopy e Densidade Mobile',
+        scoreBefore: 90,
+        scoreAfter: 93,
+        improvements: ['Microcopy reduzida para leitura em 3s'],
+      },
+    ],
+  });
+
+  assert.equal(comparison.mode, 'full_optimization');
+  assert.equal(comparison.cycles.length, 3);
+  assert.equal(comparison.beforeOverallPercent, 68);
+  assert.equal(comparison.afterOverallPercent, 93);
+  assert.equal(comparison.beforeWeakestSlidePercent, 60);
+  assert.equal(comparison.afterWeakestSlidePercent, 93);
+  assert.ok(comparison.beforeDeadlySinsCount > 0);
+  assert.equal(comparison.afterDeadlySinsCount, 0);
+  assert.equal(comparison.slideDiffs.filter((d) => d.changed).length, 2);
+});
+
+test('getSlidesBelowScoreThreshold returns only slides scoring < 80% ordered weakest-first and supports batch_weak_slides comparison', () => {
+  const report: CarouselDecisionReport = {
+    evaluatedAt: new Date().toISOString(),
+    overallScorePercent: 77,
+    checks: [],
+    categories: [],
+    rubrics: [],
+    slideScores: [
+      {
+        slideId: 's1',
+        slideNumber: 1,
+        headline: 'Slide 1',
+        impactScore: 2.6,
+        maxImpactScore: 3,
+        impactPercent: 87,
+        impactLabel: 'Forte',
+        impactConfidence: 0.9,
+        roleKey: 'capa_gancho',
+        roleLabel: 'Capa / Gancho',
+        roleConfidence: 0.9,
+      },
+      {
+        slideId: 's2',
+        slideNumber: 2,
+        headline: 'Slide 2 fraco',
+        impactScore: 2.1,
+        maxImpactScore: 3,
+        impactPercent: 72,
+        impactLabel: 'Regular',
+        impactConfidence: 0.85,
+        roleKey: 'insight_valor',
+        roleLabel: 'Insight / Valor',
+        roleConfidence: 0.85,
+      },
+      {
+        slideId: 's3',
+        slideNumber: 3,
+        headline: 'Slide 3 no limite',
+        impactScore: 2.4,
+        maxImpactScore: 3,
+        impactPercent: 80,
+        impactLabel: 'Forte',
+        impactConfidence: 0.85,
+        roleKey: 'prova_exemplo',
+        roleLabel: 'Prova / Exemplo',
+        roleConfidence: 0.85,
+      },
+      {
+        slideId: 's4',
+        slideNumber: 4,
+        headline: 'Slide 4 critico',
+        impactScore: 1.7,
+        maxImpactScore: 3,
+        impactPercent: 58,
+        impactLabel: 'Fraco',
+        impactConfidence: 0.9,
+        roleKey: 'chamada_acao',
+        roleLabel: 'CTA / Fechamento',
+        roleConfidence: 0.9,
+      },
+    ],
+    voiceSummary: '',
+    usedVisualImage: false,
+  };
+
+  const weakSlides = getSlidesBelowScoreThreshold(report);
+  assert.deepEqual(
+    weakSlides.map((s) => s.slideId),
+    ['s4', 's2'],
+    'Should include only slides strictly < 80%, sorted lowest-score first'
+  );
+  assert.deepEqual(getSlidesBelowScoreThreshold(null), []);
+
+  const beforeSlides: SlideItem[] = report.slideScores.map((sc) => ({
+    id: sc.slideId,
+    slideNumber: sc.slideNumber,
+    kicker: `K${sc.slideNumber}`,
+    headline: sc.headline,
+    body: `Corpo ${sc.slideNumber}`,
+    visualPrompt: '',
+    designTip: '',
+  }));
+  const afterSlides: SlideItem[] = beforeSlides.map((s) =>
+    s.id === 's2' || s.id === 's4'
+      ? { ...s, headline: `${s.headline} (Polido)` }
+      : s
+  );
+
+  const batchDiff = buildAuditBeforeAfterComparison({
+    mode: 'batch_weak_slides',
+    beforeSlides,
+    afterSlides,
+    beforeReport: report,
+    afterReport: { ...report, overallScorePercent: 91 },
+    cycles: [
+      {
+        cycle: 1,
+        focusTitle: 'Polimento Cirúrgico em Lote (2 slides < 80%)',
+        scoreBefore: 77,
+        scoreAfter: 91,
+        improvements: ['Slides 02 e 04 elevados acima de 80%'],
+      },
+    ],
+  });
+
+  assert.equal(batchDiff.mode, 'batch_weak_slides');
+  assert.equal(batchDiff.slideDiffs.filter((d) => d.changed).length, 2);
+  assert.ok(batchDiff.summaryHeadline.includes('em lote'));
+});
+
+test('assessSlideMarketing40Urgency flags ONLY slides needing urgent attention based on Marketing 4.0 rubrics and keeps healthy slides stable', () => {
+  const report: CarouselDecisionReport = {
+    evaluatedAt: new Date().toISOString(),
+    overallScorePercent: 78,
+    checks: [
+      {
+        id: 'hook_stops_scroll',
+        label: 'Gancho & Regra dos 5s na Capa',
+        description: '',
+        answer: 'yes',
+        yesProbability: 0.88,
+        noProbability: 0.12,
+        confidence: 0.88,
+        passed: true,
+        threshold: 0.65,
+      },
+      {
+        id: 'has_clear_cta',
+        label: 'CTA Sem Fricção',
+        description: '',
+        answer: 'no',
+        yesProbability: 0.42,
+        noProbability: 0.58,
+        confidence: 0.82,
+        passed: false,
+        threshold: 0.65,
+      },
+    ],
+    categories: [],
+    rubrics: [
+      {
+        id: 'hook_5_seconds',
+        label: '1. Gancho & Regra dos 5 Segundos (Assimilação)',
+        description: '',
+        score: 3.5,
+        maxScore: 4,
+        normalizedPercent: 88,
+        topKey: 'forte',
+        topLabel: 'Forte',
+        confidence: 0.9,
+        levels: [],
+      },
+      {
+        id: 'wow_factor_shareability',
+        label: '4. Fator UAU! & Compartilhabilidade',
+        description: '',
+        score: 3.2,
+        maxScore: 4,
+        normalizedPercent: 80,
+        topKey: 'alto',
+        topLabel: 'Alto',
+        confidence: 0.85,
+        levels: [],
+      },
+      {
+        id: 'conversion_mobile_clarity',
+        label: '5. Conversão & Clareza Mobile',
+        description: '',
+        score: 2.6,
+        maxScore: 4,
+        normalizedPercent: 65,
+        topKey: 'regular',
+        topLabel: 'Regular',
+        confidence: 0.85,
+        levels: [],
+      },
+    ],
+    slideScores: [
+      {
+        slideId: 's1',
+        slideNumber: 1,
+        headline: 'Você Perde 14h Semanais Sem Este Sistema',
+        impactScore: 2.7,
+        maxImpactScore: 3,
+        impactPercent: 90,
+        impactLabel: 'Destaque',
+        impactConfidence: 0.9,
+        roleKey: 'capa_gancho',
+        roleLabel: 'Capa / Gancho',
+        roleConfidence: 0.9,
+        fiveAStageKey: 'assimilacao',
+      },
+      {
+        slideId: 's2',
+        slideNumber: 2,
+        headline: 'Método em 3 Passos Diretos',
+        impactScore: 2.52,
+        maxImpactScore: 3,
+        impactPercent: 84,
+        impactLabel: 'Forte',
+        impactConfidence: 0.88,
+        roleKey: 'insight_valor',
+        roleLabel: 'Insight / Valor',
+        roleConfidence: 0.88,
+        fiveAStageKey: 'atracao',
+      },
+      {
+        slideId: 's3',
+        slideNumber: 3,
+        headline: 'Transforme sua vida com inovação disruptiva',
+        impactScore: 1.9,
+        maxImpactScore: 3,
+        impactPercent: 63,
+        impactLabel: 'Regular',
+        impactConfidence: 0.85,
+        roleKey: 'prova_exemplo',
+        roleLabel: 'Prova / Exemplo',
+        roleConfidence: 0.85,
+        fiveAStageKey: 'arguicao',
+        deadlySins: ['Clichê / lugar-comum'],
+      },
+      {
+        slideId: 's4',
+        slideNumber: 4,
+        headline: 'Confira agora',
+        impactScore: 2.46,
+        maxImpactScore: 3,
+        impactPercent: 82,
+        impactLabel: 'Forte',
+        impactConfidence: 0.82,
+        roleKey: 'chamada_acao',
+        roleLabel: 'CTA / Fechamento',
+        roleConfidence: 0.82,
+        fiveAStageKey: 'apologia',
+      },
+    ],
+    deadlySins: [
+      {
+        id: 'sin-3',
+        slideNumber: 3,
+        category: 'cliche',
+        label: 'Clichê / lugar-comum',
+        excerpt: 'inovação disruptiva',
+        severity: 'alta',
+      },
+    ],
+    voiceSummary: '',
+    usedVisualImage: false,
+  };
+
+  const s1Urgency = assessSlideMarketing40Urgency(report.slideScores[0], report);
+  const s2Urgency = assessSlideMarketing40Urgency(report.slideScores[1], report);
+  const s3Urgency = assessSlideMarketing40Urgency(report.slideScores[2], report);
+  const s4Urgency = assessSlideMarketing40Urgency(report.slideScores[3], report);
+
+  assert.equal(s1Urgency.isUrgent, false, 'Strong cover slide with healthy hook rubric must stay calm');
+  assert.equal(s1Urgency.severity, 'estavel');
+  assert.equal(s2Urgency.isUrgent, false, 'Healthy >=80% middle slide without deadly sins must stay calm');
+  assert.equal(s3Urgency.isUrgent, true, 'Slide < 80% with high-severity deadly sin must be urgent');
+  assert.equal(s3Urgency.severity, 'critico');
+  assert.ok(s3Urgency.triggeredRubricLabels.includes('Detector de Pecados Mortais'));
+  assert.equal(s4Urgency.isUrgent, true, 'CTA slide with critical conversion rubric (<75%) must be flagged urgent');
+  assert.ok(s4Urgency.triggeredRubricLabels.includes('Conversão & Clareza Mobile'));
+});
+
+test('computeWordDiffSegments and buildAuditBeforeAfterComparison produce accurate word diffs and rubric deltas', () => {
+  const { beforeTokens, afterTokens } = computeWordDiffSegments(
+    'Proposta comercial pronta rapidamente',
+    'Proposta comercial fechada em 90 segundos'
+  );
+
+  assert.ok(beforeTokens.some((t) => t.text === 'Proposta' && t.kind === 'same'));
+  assert.ok(beforeTokens.some((t) => t.text === 'rapidamente' && t.kind === 'removed'));
+  assert.ok(afterTokens.some((t) => t.text === '90' && t.kind === 'added'));
+  assert.ok(afterTokens.some((t) => t.text === 'segundos' && t.kind === 'added'));
+
+  const beforeSlides: SlideItem[] = [
+    {
+      id: 's1',
+      slideNumber: 1,
+      kicker: 'ANTES',
+      headline: 'Proposta comercial pronta rapidamente',
+      body: 'Economize tempo hoje.',
+      visualPrompt: '',
+      designTip: '',
+    },
+  ];
+  const afterSlides: SlideItem[] = [
+    {
+      ...beforeSlides[0],
+      kicker: 'MÉTODO 90S',
+      headline: 'Proposta comercial fechada em 90 segundos',
+      body: 'Copie o prompt e envie 3x mais propostas hoje.',
+    },
+  ];
+
+  const beforeReport: CarouselDecisionReport = {
+    evaluatedAt: new Date().toISOString(),
+    overallScorePercent: 74,
+    checks: [],
+    categories: [],
+    rubrics: [
+      {
+        id: 'wow_factor_shareability',
+        label: '4. Fator UAU! & Compartilhabilidade',
+        description: '',
+        score: 2.8,
+        maxScore: 4,
+        normalizedPercent: 70,
+        topKey: 'regular',
+        topLabel: 'Regular',
+        confidence: 0.85,
+        levels: [],
+      },
+    ],
+    slideScores: [
+      {
+        slideId: 's1',
+        slideNumber: 1,
+        headline: beforeSlides[0].headline,
+        impactScore: 2.2,
+        maxImpactScore: 3,
+        impactPercent: 73,
+        impactLabel: 'Regular',
+        impactConfidence: 0.85,
+        roleKey: 'capa_gancho',
+        roleLabel: 'Capa / Gancho',
+        roleConfidence: 0.85,
+        criticalDiagnosis: 'Falta número concreto na promessa.',
+      },
+    ],
+    voiceSummary: '',
+    usedVisualImage: false,
+  };
+
+  const afterReport: CarouselDecisionReport = {
+    ...beforeReport,
+    overallScorePercent: 90,
+    rubrics: [
+      {
+        ...beforeReport.rubrics[0],
+        score: 3.6,
+        normalizedPercent: 90,
+        topLabel: 'Excepcional',
+      },
+    ],
+    slideScores: [
+      {
+        ...beforeReport.slideScores[0],
+        headline: afterSlides[0].headline,
+        impactScore: 2.75,
+        impactPercent: 92,
+        impactLabel: 'Destaque',
+        criticalDiagnosis: 'Excelente especificidade e clareza mobile.',
+      },
+    ],
+  };
+
+  const comparison = buildAuditBeforeAfterComparison({
+    mode: 'batch_weak_slides',
+    beforeSlides,
+    afterSlides,
+    beforeReport,
+    afterReport,
+    cycles: [],
+  });
+
+  assert.equal(comparison.rubricDiffs?.length, 1);
+  assert.equal(comparison.rubricDiffs?.[0].deltaPercent, 20);
+  assert.equal(comparison.slideDiffs[0].beforeKicker, 'ANTES');
+  assert.equal(comparison.slideDiffs[0].afterKicker, 'MÉTODO 90S');
+  assert.equal(comparison.slideDiffs[0].beforeDiagnosis, 'Falta número concreto na promessa.');
+  assert.equal(comparison.slideDiffs[0].afterDiagnosis, 'Excelente especificidade e clareza mobile.');
+});
+
+
+
+

@@ -1,7 +1,20 @@
 import type { CarouselBriefing, GeneratedCarouselResult, SlideItem } from './carouselLogic.ts';
-import type { CarouselDecisionReport } from './decisionLogic.ts';
+import {
+  EVALUATOR_CONTRACT_VERSION,
+  EVALUATION_THRESHOLDS,
+  type CarouselDecisionReport,
+} from './decisionLogic.ts';
 
 export type ScannabilityStatus = 'ideal' | 'enxugar' | 'muito_curto';
+
+export interface NumericalPromiseContract {
+  promisedCount: number | null;
+  totalSlides: number;
+  middleSlidesAvailable: number;
+  recommendedSlideCount: number;
+  hasMismatch: boolean;
+  guidance: string | null;
+}
 
 export interface SlideHeuristicDiagnostic {
   slideNumber: number;
@@ -14,11 +27,14 @@ export interface SlideHeuristicDiagnostic {
 }
 
 export interface CarouselHeuristicAnalysis {
+  evaluatorVersion: string;
+  scoreOrigin: 'deterministic_heuristic_estimate';
   scoreEstimate: number;
   hasWeakCoverPattern: boolean;
   hasGenericFinalSlide: boolean;
   hasPromiseMismatch: boolean;
   promisedCount: number | null;
+  recommendedSlideCount: number;
   clicheCount: number;
   avgBodyWords: number;
   slides: SlideHeuristicDiagnostic[];
@@ -58,6 +74,7 @@ const GENERIC_CLICHE_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /\bobjetivo\s*:/i, label: 'Rótulo literal de briefing ("Objetivo:") exposto no slide' },
   { pattern: /\bp[uú]blico(?:-alvo)?\s*:/i, label: 'Rótulo literal de briefing ("Público:") exposto no slide' },
   { pattern: /\bresultados reais com clareza\b/i, label: 'Promessa vaga ("resultados reais com clareza")' },
+  { pattern: /\b(otimize seus processos|maximiz(?:e|ando) sinergias|ecossistema integrado|solu[cç][aã]o inovadora)\b/i, label: 'Tom corporativo robótico (fere Voz Horizontal do Marketing 4.0)' },
 ];
 
 const WEAK_COVER_PATTERNS: RegExp[] = [
@@ -91,6 +108,40 @@ export function extractPromisedNumberFromText(text: string | undefined | null): 
   if (!match) return null;
   const num = Number(match[1]);
   return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * Single canonical numerical-promise contract shared by generator prompts and heuristic checks:
+ * - Slide 1 = Cover/Hook (Assimilação)
+ * - Last slide = Dedicated CTA/Apologia (never counted as a content item)
+ * - Middle slides (totalSlides - 2) = 1 concrete item per slide (never cram 2 topics into 1 slide)
+ */
+export function resolveNumericalPromiseContract(
+  promisedCount: number | null,
+  totalSlides: number
+): NumericalPromiseContract {
+  const safeTotal = Math.max(2, Math.min(12, Math.round(totalSlides || 2)));
+  const middleSlidesAvailable = Math.max(0, safeTotal - 2);
+  const recommendedSlideCount = promisedCount
+    ? Math.min(12, Math.max(safeTotal, promisedCount + 2))
+    : safeTotal;
+  const hasMismatch = Boolean(
+    promisedCount && safeTotal >= 3 && promisedCount > middleSlidesAvailable
+  );
+
+  const guidance =
+    hasMismatch && promisedCount
+      ? `CONTRATO DE PROMESSA NUMÉRICA: A capa promete ${promisedCount} itens, mas existem ${middleSlidesAvailable} slides intermediários (o último slide é dedicado exclusivamente à CTA/Apologia). Mantenha 1 ideia por slide ajustando o gancho para ${middleSlidesAvailable} itens ou aumente o carrossel para ${recommendedSlideCount} slides.`
+      : null;
+
+  return {
+    promisedCount,
+    totalSlides: safeTotal,
+    middleSlidesAvailable,
+    recommendedSlideCount,
+    hasMismatch,
+    guidance,
+  };
 }
 
 /**
@@ -194,33 +245,21 @@ export function analyzeCarouselHeuristics(
     };
   });
 
-  // Mathematical promise check: if Slide 1 / theme promises N items (e.g., 5), ensure middle slides cover all N
-  let hasPromiseMismatch = false;
-  if (promisedCount && slides.length >= 3) {
-    const middleText = slides
-      .slice(1, -1)
-      .map((s) => `${s.kicker} ${s.headline} ${s.body}`)
-      .join(' ');
-    const middleCount = slides.length - 2;
-    if (promisedCount > middleCount) {
-      const mentionsLastNumber = new RegExp(`\\b0?${promisedCount}\\b`).test(middleText);
-      if (!mentionsLastNumber) {
-        hasPromiseMismatch = true;
-        priorityFixes.push(
-          `COERÊNCIA 1-IDEIA-POR-SLIDE: A capa promete ${promisedCount} itens, mas há ${middleCount} slides intermediários. NUNCA esprema 2 estratégias em um único slide ("0${middleCount} & 0${promisedCount}" derruba a nota do slide!); ou ajuste o gancho da capa para ${middleCount} sistemas de alto impacto, ou entregue o item ${promisedCount} como virada final no último slide.`
-        );
-      }
-    }
+  // Canonical mathematical promise check: CTA stays dedicated on the final slide; 1 idea per middle slide
+  const promiseContract = resolveNumericalPromiseContract(promisedCount, slides.length);
+  const hasPromiseMismatch = promiseContract.hasMismatch;
+  if (hasPromiseMismatch && promiseContract.guidance) {
+    priorityFixes.push(promiseContract.guidance);
   }
 
   if (hasWeakCoverPattern) {
     priorityFixes.push(
-      'CAPA NÍVEL 100: Elimine abertura previsível ("Como...") no Slide 1. Use número específico, custo da inação, quebra de crença ou contraste direto em 5–8 palavras.'
+      'CAPA (REGRA DOS 5s): Elimine abertura previsível ("Como...") no Slide 1. Use contexto concreto, custo da inação, quebra de crença ou contraste direto em 5–8 palavras.'
     );
   }
   if (hasGenericFinalSlide) {
     priorityFixes.push(
-      'SLIDE FINAL NÍVEL 100: Substitua título genérico de CTA por título ancorado na transformação do tema (4–7 palavras) + texto de apoio com micro-recompensa tangível e ação imediata.'
+      'SLIDE FINAL (APOLOGIA & CTA): Substitua título genérico de CTA por título ancorado na transformação do tema (4–7 palavras) + texto de apoio com ganho concreto e ação imediata.'
     );
   }
 
@@ -247,11 +286,14 @@ export function analyzeCarouselHeuristics(
   const scoreEstimate = Math.max(35, Math.min(100, 100 - penalty));
 
   return {
+    evaluatorVersion: EVALUATOR_CONTRACT_VERSION,
+    scoreOrigin: 'deterministic_heuristic_estimate',
     scoreEstimate,
     hasWeakCoverPattern,
     hasGenericFinalSlide,
     hasPromiseMismatch,
     promisedCount,
+    recommendedSlideCount: promiseContract.recommendedSlideCount,
     clicheCount,
     avgBodyWords,
     slides: slideDiagnostics,
@@ -277,9 +319,11 @@ export function computeCandidateExcellenceRank(report: CarouselDecisionReport): 
       : 0;
   const finalSlide = report.slideScores[report.slideScores.length - 1];
   const finalSlidePercent = finalSlide ? finalSlide.impactPercent : avgSlidePercent;
-  const hookRubric = report.rubrics.find((r) => r.id === 'hook_strength')?.normalizedPercent ?? 0;
+  const hookRubric =
+    report.rubrics.find((r) => r.id === 'hook_5_seconds' || r.id === 'hook_strength')
+      ?.normalizedPercent ?? 0;
 
-  // Heavy bonus for 5/5 checks passed + balanced excellence across rubrics, hook, final slide, and weakest slide
+  // Balanced ranking across verified checks, overall rubric average, weakest slide, hook, and closing CTA
   return (
     checkPassRatio * 300 +
     report.overallScorePercent * 3.0 +
@@ -307,13 +351,15 @@ export function selectBestCarouselCandidate(
 }
 
 /**
- * Decides whether a draft needs an automatic precision polish pass to pursue Level 90-100 excellence.
+ * Decides whether a draft needs a precision refinement pass using the single canonical threshold contract.
  */
 export function needsExcellenceRefinement(report: CarouselDecisionReport): boolean {
+  if (report.goldenRuleBlockedExport) return true;
+  if (report.deadlySins && report.deadlySins.length > 0) return true;
   const allChecksPassed = report.checks.every((c) => c.passed);
   if (!allChecksPassed) return true;
-  if (report.overallScorePercent < 86) return true;
-  if (report.rubrics.some((r) => r.normalizedPercent < 80)) return true;
-  if (report.slideScores.some((s) => s.impactPercent < 78)) return true;
+  if (report.overallScorePercent < EVALUATION_THRESHOLDS.refinementOverallTarget) return true;
+  if (report.rubrics.some((r) => r.normalizedPercent < EVALUATION_THRESHOLDS.rubricTargetMin)) return true;
+  if (report.slideScores.some((s) => s.impactPercent < EVALUATION_THRESHOLDS.refinementSlideTarget)) return true;
   return false;
 }

@@ -32,6 +32,113 @@ import {
   computeClampedPlacementY,
   computeTextPlacementHorizontalGeometry,
 } from './textPlacementLogic';
+import { buildQrMatrix, type SlideQrCodeConfig } from './qrCodeLogic';
+
+function drawCtaQrCodeBadge(params: {
+  ctx: CanvasRenderingContext2D;
+  config: SlideQrCodeConfig;
+  W: number;
+  H: number;
+  padX: number;
+  padY: number;
+  scale: number;
+  accentHex: string;
+  fontFamily: string;
+}) {
+  const { ctx, config, W, H, padX, padY, scale, accentHex, fontFamily } = params;
+  if (!config.enabled) return;
+  const matrix = buildQrMatrix(config.url);
+  if (!matrix) return;
+
+  const sizeScale = Math.max(0.75, Math.min(1.4, config.sizeScale || 1.0));
+  const fgColor = config.fgColor || '#0F172A';
+  const bgColor = config.bgColor || '#FFFFFF';
+  const label = (config.label || '').trim().slice(0, 26);
+
+  const minDim = Math.min(W, H);
+  const qrInnerSize = Math.max(88, Math.round(minDim * 0.185 * sizeScale));
+  const quietPad = Math.max(8, Math.round(qrInnerSize * 0.09));
+  const labelFontSize = Math.max(11, Math.round(14 * scale * Math.min(1.15, sizeScale)));
+  const labelHeight = label ? Math.round(labelFontSize * 1.65) : 0;
+
+  const cardW = qrInnerSize + quietPad * 2;
+  const cardH = qrInnerSize + quietPad * 2 + labelHeight;
+  const cornerRadius = Math.max(10, Math.round(16 * scale));
+
+  const position = config.position || 'bottom-right';
+  const footerClearance = Math.round(padY + 68 * scale);
+  const headerClearance = Math.round(padY + 64 * scale);
+
+  let cardX = W - padX - cardW;
+  let cardY = H - footerClearance - cardH;
+
+  if (position === 'bottom-left') {
+    cardX = padX;
+    cardY = H - footerClearance - cardH;
+  } else if (position === 'top-right') {
+    cardX = W - padX - cardW;
+    cardY = headerClearance;
+  }
+
+  // Clamp within canvas bounds
+  cardX = Math.max(Math.round(padX * 0.5), Math.min(W - cardW - Math.round(padX * 0.5), cardX));
+  cardY = Math.max(Math.round(padY * 0.5), Math.min(H - cardH - Math.round(padY * 0.5), cardY));
+
+  ctx.save();
+  // Soft elevation shadow so QR badge reads crisply on any photo or textured background
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
+  ctx.shadowBlur = Math.round(18 * scale);
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = Math.round(6 * scale);
+
+  ctx.fillStyle = bgColor;
+  ctx.beginPath();
+  ctx.roundRect(cardX, cardY, cardW, cardH, cornerRadius);
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  ctx.strokeStyle = hexToRgba(accentHex, 0.55);
+  ctx.lineWidth = Math.max(1.5, Math.round(2 * scale));
+  ctx.stroke();
+
+  // Draw crisp pixel-aligned QR modules
+  const moduleCount = matrix.size;
+  const cellSize = qrInnerSize / moduleCount;
+  const startX = cardX + quietPad;
+  const startY = cardY + quietPad;
+
+  ctx.fillStyle = fgColor;
+  for (let row = 0; row < moduleCount; row++) {
+    for (let col = 0; col < moduleCount; col++) {
+      if (matrix.data[row * moduleCount + col]) {
+        const x = Math.floor(startX + col * cellSize);
+        const y = Math.floor(startY + row * cellSize);
+        const nextX = Math.floor(startX + (col + 1) * cellSize);
+        const nextY = Math.floor(startY + (row + 1) * cellSize);
+        ctx.fillRect(x, y, Math.max(1, nextX - x), Math.max(1, nextY - y));
+      }
+    }
+  }
+
+  // Optional caption under QR code
+  if (label) {
+    ctx.font = `700 ${labelFontSize}px "${fontFamily}", sans-serif`;
+    ctx.fillStyle = fgColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      label.toUpperCase(),
+      cardX + cardW / 2,
+      cardY + quietPad + qrInnerSize + labelHeight * 0.58,
+      cardW - quietPad * 1.4
+    );
+  }
+
+  ctx.restore();
+}
 
 export interface RenderSlideCanvasOptions {
   slide: SlideItem;
@@ -1266,6 +1373,19 @@ export async function renderSlideToCanvas(
       ctx.textAlign = 'left';
       ctx.fillText(briefing.profileHandle, padX, H - padY * 0.6);
     }
+    if (slide.slideNumber === totalSlides && slide.ctaQrCode?.enabled) {
+      drawCtaQrCodeBadge({
+        ctx,
+        config: slide.ctaQrCode,
+        W,
+        H,
+        padX,
+        padY,
+        scale,
+        accentHex: colors.accent,
+        fontFamily: typography.bodyFont,
+      });
+    }
     return { width: W, height: H };
   }
 
@@ -1798,6 +1918,21 @@ export async function renderSlideToCanvas(
   const ratioWidth = ctx.measureText(ratioTag).width;
   ctx.fillStyle = activeMutedColor;
   ctx.fillText(ratioTag, W - padX - ratioWidth, footerY);
+
+  // 5. Optional Customizable CTA QR Code Badge on the Final Slide
+  if (slide.slideNumber === totalSlides && slide.ctaQrCode?.enabled) {
+    drawCtaQrCodeBadge({
+      ctx,
+      config: slide.ctaQrCode,
+      W,
+      H,
+      padX,
+      padY,
+      scale,
+      accentHex: colors.accent,
+      fontFamily: typography.bodyFont,
+    });
+  }
 
   return { width: W, height: H };
 }

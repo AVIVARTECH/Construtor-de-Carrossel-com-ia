@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Share2,
   Download,
@@ -45,6 +45,7 @@ import {
   type ExportResolutionScale,
   type SocialShareExecutionOutcome,
 } from '../utils/socialShareLogic';
+import { PublishQaAndLearningPanel } from './PublishQaAndLearningPanel';
 
 interface SocialShareExportPanelProps {
   briefing: CarouselBriefing;
@@ -113,6 +114,15 @@ export const SocialShareExportPanel: React.FC<SocialShareExportPanelProps> = ({
   const [lastOutcome, setLastOutcome] = useState<SocialShareExecutionOutcome | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedCaptionQuick, setCopiedCaptionQuick] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Sync default platform when user updates the main briefing platform
   useEffect(() => {
@@ -231,7 +241,13 @@ export const SocialShareExportPanel: React.FC<SocialShareExportPanelProps> = ({
       await navigator.clipboard.writeText(fullText);
       setCopiedCaptionQuick(true);
       onNotify('Legenda e hashtags copiadas para colar direto na rede social!');
-      setTimeout(() => setCopiedCaptionQuick(false), 2500);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedCaptionQuick(false);
+        copyTimerRef.current = null;
+      }, 2500);
     } catch {
       onNotify('Não foi possível copiar automaticamente. Copie a legenda na seção 4.');
     }
@@ -674,6 +690,19 @@ export const SocialShareExportPanel: React.FC<SocialShareExportPanelProps> = ({
             )}
           </div>
         )}
+
+        {/* Phase 6 Visual/Export QA & Phase 9 Reversible Publication Learning */}
+        <PublishQaAndLearningPanel
+          briefing={briefing}
+          slides={slidesToExport}
+          title={title}
+          typography={typography}
+          targetPlatform={targetPlatform}
+          targetFormat={targetFormat}
+          exportType={exportType}
+          resolutionScale={resolutionScale}
+          onNotify={onNotify}
+        />
       </div>
     </section>
   );

@@ -209,6 +209,60 @@ export function createRateLimiter(options: RateLimiterOptions) {
   };
 }
 
+export interface ConcurrencyLimiterOptions {
+  maxPerSubjectAuthenticated: number;
+  maxPerSubjectAnonymous: number;
+  maxGlobalInFlight: number;
+}
+
+/**
+ * Phase 10 Concurrency Guard: caps simultaneous in-flight AI requests per subject (UID/IP)
+ * and globally so concurrent bursts cannot exhaust server memory or Gemini quota.
+ */
+export function createConcurrencyLimiter(options: ConcurrencyLimiterOptions) {
+  const activeBySubject = new Map<string, number>();
+  let globalActive = 0;
+
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const isAuthed = Boolean(req.authUser?.uid);
+    const subjectKey = isAuthed
+      ? `uid:${req.authUser!.uid}`
+      : `ip:${extractClientIp(req)}`;
+    const subjectLimit = isAuthed
+      ? options.maxPerSubjectAuthenticated
+      : options.maxPerSubjectAnonymous;
+    const currentForSubject = activeBySubject.get(subjectKey) ?? 0;
+
+    if (globalActive >= options.maxGlobalInFlight || currentForSubject >= subjectLimit) {
+      res.setHeader('Retry-After', '2');
+      return res.status(429).json({
+        error: 'Muitas operações de IA simultâneas em andamento. Aguarde alguns segundos e tente novamente.',
+        code: 'CONCURRENCY_LIMIT_EXCEEDED',
+      });
+    }
+
+    globalActive += 1;
+    activeBySubject.set(subjectKey, currentForSubject + 1);
+
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      globalActive = Math.max(0, globalActive - 1);
+      const nextCount = (activeBySubject.get(subjectKey) ?? 1) - 1;
+      if (nextCount <= 0) {
+        activeBySubject.delete(subjectKey);
+      } else {
+        activeBySubject.set(subjectKey, nextCount);
+      }
+    };
+
+    res.on('finish', releaseOnce);
+    res.on('close', releaseOnce);
+    return next();
+  };
+}
+
 /**
  * Safely resolves a filename strictly inside baseDir using path.resolve + trailing path.sep boundary check.
  */

@@ -4,7 +4,9 @@ import {
   TEXT_PLACEMENT_ZONES,
   TEXT_BOX_WIDTH_PRESETS,
   TEXT_BACKDROP_MODES,
+  QUICK_TEXT_PLACEMENT_CYCLE,
   getTextPlacementZoneSpec,
+  getNextQuickTextPlacement,
   computeTextPlacementHorizontalGeometry,
   computeClampedPlacementY,
   type TextPlacementZoneId,
@@ -107,4 +109,32 @@ test('computeClampedPlacementY never overflows header or footer safe bounds even
     scale: 1,
   });
   assert.ok(centerY > topY && centerY < bottomY);
+});
+
+test('getNextQuickTextPlacement cycles cleanly through key zones, preserves backdrop/width, and resets to default', () => {
+  let current = getNextQuickTextPlacement(undefined);
+  assert.equal(current?.zone, QUICK_TEXT_PLACEMENT_CYCLE[0]);
+
+  // Preserve custom backdropMode and boxWidth while resetting manual offsets
+  current = getNextQuickTextPlacement({
+    zone: QUICK_TEXT_PLACEMENT_CYCLE[0],
+    backdropMode: 'glass',
+    boxWidth: 'compact',
+    offsetXPercent: 10,
+    offsetYPercent: -8,
+  });
+  assert.equal(current?.zone, QUICK_TEXT_PLACEMENT_CYCLE[1]);
+  assert.equal(current?.backdropMode, 'glass');
+  assert.equal(current?.boxWidth, 'compact');
+  assert.equal(current?.offsetXPercent, 0);
+  assert.equal(current?.offsetYPercent, 0);
+
+  // Cycling past the last quick preset returns undefined (default studio layout)
+  const lastZone = QUICK_TEXT_PLACEMENT_CYCLE[QUICK_TEXT_PLACEMENT_CYCLE.length - 1];
+  assert.equal(getNextQuickTextPlacement({ zone: lastZone }), undefined);
+
+  // Non-cycle zone jumps cleanly to the start of the quick cycle
+  const fromCorner = getNextQuickTextPlacement({ zone: 'middle-right', backdropMode: 'none' });
+  assert.equal(fromCorner?.zone, QUICK_TEXT_PLACEMENT_CYCLE[0]);
+  assert.equal(fromCorner?.backdropMode, 'none');
 });
