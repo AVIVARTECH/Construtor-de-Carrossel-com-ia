@@ -617,6 +617,21 @@ export async function purgeAllUserCloudData(uid: string): Promise<{
   deletedProfile: boolean;
 }> {
   const safeUid = sanitizeFirestoreDocId(uid, 'user');
+  const userRef = doc(db, 'users', safeUid);
+  let profileExists = false;
+
+  try {
+    const snap = await getDoc(userRef);
+    profileExists = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${safeUid}`);
+  }
+
+  // Respect Master Gate: subcollection queries require parent /users/{uid} to exist
+  if (!profileExists) {
+    return { deletedProjects: 0, deletedBrandKits: 0, deletedProfile: false };
+  }
+
   let deletedProjects = 0;
   let deletedBrandKits = 0;
 
@@ -654,12 +669,8 @@ export async function purgeAllUserCloudData(uid: string): Promise<{
 
   let deletedProfile = false;
   try {
-    const userRef = doc(db, 'users', safeUid);
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      await deleteDoc(userRef);
-      deletedProfile = true;
-    }
+    await deleteDoc(userRef);
+    deletedProfile = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}`);
   }

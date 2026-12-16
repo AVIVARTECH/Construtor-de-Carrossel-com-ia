@@ -1,8 +1,19 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   deleteUser,
+  getRedirectResult,
+  inMemoryPersistence,
   onIdTokenChanged,
   reload,
   sendEmailVerification,
@@ -10,20 +21,40 @@ import {
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { purgeAllUserCloudData } from '../utils/firebaseStudioSync';
+import {
+  configureAuthPersistenceWithFallback,
+  executeDeleteAccountFlow,
+  executeGooglePopupSignInFlow,
+  executeGoogleRedirectSignInFlow,
+  executeRefreshSessionFlow,
+  executeResendVerificationFlow,
+  executeSendPasswordResetFlow,
+  executeSignInWithEmailFlow,
+  executeSignUpWithEmailFlow,
+  initializeAuthSession,
+  type AuthPersistenceMode,
+  type MappedAuthError,
+} from '../utils/firebaseAuthLogic';
 
 export interface FirebaseAuthContextValue {
   user: User | null;
   authReady: boolean;
   isSigningIn: boolean;
   authError: string | null;
+  authErrorMeta: MappedAuthError | null;
   authNotice: string | null;
+  authWarning: string | null;
+  persistenceMode: AuthPersistenceMode;
+  sessionRevision: number;
   signInWithGoogle: () => Promise<User | null>;
+  signInWithGoogleRedirect: () => Promise<void>;
   signUpWithEmail: (name: string, email: string, password: string) => Promise<User | null>;
   signInWithEmail: (email: string, password: string) => Promise<User | null>;
   sendPasswordReset: (email: string) => Promise<boolean>;
@@ -39,8 +70,13 @@ const FirebaseAuthContext = createContext<FirebaseAuthContextValue>({
   authReady: false,
   isSigningIn: false,
   authError: null,
+  authErrorMeta: null,
   authNotice: null,
+  authWarning: null,
+  persistenceMode: 'default',
+  sessionRevision: 0,
   signInWithGoogle: async () => null,
+  signInWithGoogleRedirect: async () => {},
   signUpWithEmail: async () => null,
   signInWithEmail: async () => null,
   sendPasswordReset: async () => false,
@@ -51,258 +87,377 @@ const FirebaseAuthContext = createContext<FirebaseAuthContextValue>({
   clearAuthMessages: () => {},
 });
 
-function mapFirebaseAuthError(error: unknown, fallback: string): string {
-  const code = (error as { code?: string })?.code || '';
-  switch (code) {
-    case 'auth/popup-closed-by-user':
-    case 'auth/cancelled-popup-request':
-      return '';
-    case 'auth/popup-blocked':
-      return 'O navegador bloqueou a janela de login do Google. Permita pop-ups e tente novamente.';
-    case 'auth/email-already-in-use':
-      return 'Este endereço de e-mail já está cadastrado. Tente entrar ou recuperar sua senha.';
-    case 'auth/invalid-email':
-      return 'Endereço de e-mail inválido. Verifique o formato digitado.';
-    case 'auth/weak-password':
-      return 'A senha precisa ter pelo menos 6 caracteres.';
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'E-mail ou senha incorretos. Verifique seus dados ou use "Recuperar senha".';
-    case 'auth/too-many-requests':
-      return 'Muitas tentativas seguidas. Aguarde alguns minutos antes de tentar novamente.';
-    case 'auth/network-request-failed':
-      return 'Falha de conexão com o Firebase. Verifique sua internet e tente novamente.';
-    case 'auth/operation-not-allowed':
-      return 'O provedor E-mail/Senha ainda não foi ativado neste projeto Firebase. Ative em Firebase Console > Authentication > Sign-in method > E-mail/senha, ou utilize "Entrar com Google".';
-    case 'auth/requires-recent-login':
-      return 'Por segurança, saia e faça login novamente antes de excluir sua conta permanentemente.';
-    default:
-      return fallback;
-  }
-}
+const PERSISTENCE_CANDIDATES = {
+  local: browserLocalPersistence,
+  session: browserSessionPersistence,
+  memory: inMemoryPersistence,
+};
 
 export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorMeta, setAuthErrorMeta] = useState<MappedAuthError | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [authWarning, setAuthWarning] = useState<string | null>(null);
+  const [persistenceMode, setPersistenceMode] = useState<AuthPersistenceMode>('default');
+  const [sessionRevision, setSessionRevision] = useState(0);
+
+  // Prevents concurrent auth operations (e.g. rapid double-clicks or racing Google + Email actions)
+  const inFlightAuthRef = useRef(false);
+  // Guarantees setPersistence completes before any user-triggered sign-in/sign-up operation
+  const persistencePromiseRef = useRef<Promise<AuthPersistenceMode> | null>(null);
+
+  const ensurePersistenceReady = useCallback(async (): Promise<void> => {
+    if (!persistencePromiseRef.current) {
+      persistencePromiseRef.current = configureAuthPersistenceWithFallback(
+        auth,
+        setPersistence,
+        PERSISTENCE_CANDIDATES
+      ).then((res) => {
+        setPersistenceMode(res.mode);
+        return res.mode;
+      });
+    }
+    await persistencePromiseRef.current;
+  }, []);
 
   useEffect(() => {
-    void setPersistence(auth, browserLocalPersistence).catch(() => {
-      // Fallback gracefully if browser restricts persistent storage (e.g. private iframe)
+    const wrappedSetPersistence = async (
+      authInstance: typeof auth,
+      persistence: typeof browserLocalPersistence
+    ) => {
+      await setPersistence(authInstance, persistence);
+    };
+
+    const persistenceInit = configureAuthPersistenceWithFallback(
+      auth,
+      wrappedSetPersistence,
+      PERSISTENCE_CANDIDATES
+    ).then((res) => {
+      setPersistenceMode(res.mode);
+      return res.mode;
+    });
+    persistencePromiseRef.current = persistenceInit;
+
+    const dispose = initializeAuthSession({
+      auth,
+      setPersistence: async () => {
+        await persistenceInit;
+      },
+      persistenceCandidates: PERSISTENCE_CANDIDATES,
+      getRedirectResult: (authInstance) => getRedirectResult(authInstance),
+      onIdTokenChanged: (authInstance, cb) => onIdTokenChanged(authInstance, cb),
+      onUserChange: (nextUser) => {
+        setUser(nextUser);
+        setSessionRevision((prev) => prev + 1);
+      },
+      onReady: (mode) => {
+        setPersistenceMode((prev) => (prev === 'default' ? mode : prev));
+        setAuthReady(true);
+      },
+      onRedirectSuccess: () => {
+        setAuthError(null);
+        setAuthErrorMeta(null);
+        setAuthWarning(null);
+        setAuthNotice('Sessão Google restaurada com sucesso após redirecionamento.');
+      },
+      onRedirectError: (mapped) => {
+        setAuthError(mapped.message || null);
+        setAuthErrorMeta(mapped);
+        setAuthNotice(null);
+      },
     });
 
-    const unsubscribe = onIdTokenChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-    });
-    return unsubscribe;
+    return dispose;
   }, []);
 
   const clearAuthMessages = useCallback(() => {
     setAuthError(null);
+    setAuthErrorMeta(null);
     setAuthNotice(null);
+    setAuthWarning(null);
+  }, []);
+
+  const applyError = useCallback((mapped: MappedAuthError | null) => {
+    if (!mapped || mapped.isSilent || !mapped.message) {
+      setAuthError(null);
+      setAuthErrorMeta(null);
+      return;
+    }
+    setAuthError(mapped.message);
+    setAuthErrorMeta(mapped);
   }, []);
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
+    if (inFlightAuthRef.current) return null;
+    inFlightAuthRef.current = true;
     setIsSigningIn(true);
     setAuthError(null);
+    setAuthErrorMeta(null);
     setAuthNotice(null);
+    setAuthWarning(null);
+
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      return cred.user;
-    } catch (error: unknown) {
-      const mapped = mapFirebaseAuthError(
-        error,
-        'Não foi possível entrar com sua conta Google agora. Tente novamente.'
-      );
-      setAuthError(mapped || null);
+      const result = await executeGooglePopupSignInFlow({
+        ensurePersistence: ensurePersistenceReady,
+        signInWithPopup: () => signInWithPopup(auth, googleProvider),
+      });
+
+      if (result.user) {
+        setUser(result.user);
+        setSessionRevision((prev) => prev + 1);
+        setAuthNotice(result.notice);
+        return result.user;
+      }
+
+      applyError(result.error);
       return null;
     } finally {
+      inFlightAuthRef.current = false;
       setIsSigningIn(false);
     }
-  }, []);
+  }, [applyError, ensurePersistenceReady]);
+
+  const signInWithGoogleRedirect = useCallback(async (): Promise<void> => {
+    if (inFlightAuthRef.current) return;
+    inFlightAuthRef.current = true;
+    setIsSigningIn(true);
+    setAuthError(null);
+    setAuthErrorMeta(null);
+    setAuthNotice(null);
+    setAuthWarning(null);
+
+    try {
+      const result = await executeGoogleRedirectSignInFlow({
+        ensurePersistence: ensurePersistenceReady,
+        signInWithRedirect: () => signInWithRedirect(auth, googleProvider),
+      });
+
+      if (!result.initiated) {
+        applyError(result.error);
+      }
+    } finally {
+      inFlightAuthRef.current = false;
+      setIsSigningIn(false);
+    }
+  }, [applyError, ensurePersistenceReady]);
 
   const signUpWithEmail = useCallback(
     async (name: string, email: string, password: string): Promise<User | null> => {
-      const cleanName = name.trim();
-      const cleanEmail = email.trim();
-      if (!cleanName || cleanName.length < 2) {
-        setAuthError('Informe seu nome (mínimo 2 caracteres).');
-        return null;
-      }
-      if (!cleanEmail || !cleanEmail.includes('@')) {
-        setAuthError('Informe um e-mail válido.');
-        return null;
-      }
-      if (password.length < 6) {
-        setAuthError('A senha deve ter no mínimo 6 caracteres.');
-        return null;
-      }
-
+      if (inFlightAuthRef.current) return null;
+      inFlightAuthRef.current = true;
       setIsSigningIn(true);
       setAuthError(null);
+      setAuthErrorMeta(null);
       setAuthNotice(null);
+      setAuthWarning(null);
+
       try {
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        await updateProfile(cred.user, { displayName: cleanName.slice(0, 120) });
-        await sendEmailVerification(cred.user).catch(() => {
-          // Non-fatal if verification email dispatch throttles
-        });
-        await reload(cred.user).catch(() => {});
-        setUser(auth.currentUser);
-        setAuthNotice(
-          'Conta criada! Enviamos um link de confirmação para o seu e-mail para ativar a sincronização na nuvem.'
+        await ensurePersistenceReady();
+        const result = await executeSignUpWithEmailFlow(
+          { name, email, password },
+          {
+            createUser: (cleanEmail, rawPassword) =>
+              createUserWithEmailAndPassword(auth, cleanEmail, rawPassword),
+            updateDisplayName: (createdUser, displayName) =>
+              updateProfile(createdUser, { displayName }),
+            sendVerification: (createdUser) => sendEmailVerification(createdUser),
+            reloadUser: (createdUser) => reload(createdUser),
+            getCurrentUser: () => auth.currentUser,
+          }
         );
-        return cred.user;
-      } catch (error: unknown) {
-        const mapped = mapFirebaseAuthError(
-          error,
-          'Não foi possível concluir o cadastro agora. Tente novamente.'
-        );
-        setAuthError(mapped || null);
+
+        if (result.user) {
+          setUser(result.user);
+          setSessionRevision((prev) => prev + 1);
+          setAuthNotice(result.notice);
+          setAuthWarning(result.warning);
+          return result.user;
+        }
+
+        applyError(result.error);
         return null;
       } finally {
+        inFlightAuthRef.current = false;
         setIsSigningIn(false);
       }
     },
-    []
+    [applyError, ensurePersistenceReady]
   );
 
   const signInWithEmail = useCallback(
     async (email: string, password: string): Promise<User | null> => {
-      const cleanEmail = email.trim();
-      if (!cleanEmail || !password) {
-        setAuthError('Informe seu e-mail e senha para entrar.');
-        return null;
-      }
+      if (inFlightAuthRef.current) return null;
+      inFlightAuthRef.current = true;
       setIsSigningIn(true);
       setAuthError(null);
+      setAuthErrorMeta(null);
       setAuthNotice(null);
+      setAuthWarning(null);
+
       try {
-        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-        return cred.user;
-      } catch (error: unknown) {
-        const mapped = mapFirebaseAuthError(
-          error,
-          'Não foi possível entrar com e-mail e senha agora. Tente novamente.'
+        await ensurePersistenceReady();
+        const result = await executeSignInWithEmailFlow(
+          { email, password },
+          {
+            signIn: (cleanEmail, rawPassword) =>
+              signInWithEmailAndPassword(auth, cleanEmail, rawPassword),
+          }
         );
-        setAuthError(mapped || null);
+
+        if (result.user) {
+          setUser(result.user);
+          setSessionRevision((prev) => prev + 1);
+          setAuthNotice(result.notice);
+          setAuthWarning(result.warning);
+          return result.user;
+        }
+
+        applyError(result.error);
         return null;
       } finally {
+        inFlightAuthRef.current = false;
         setIsSigningIn(false);
       }
     },
-    []
+    [applyError, ensurePersistenceReady]
   );
 
-  const sendPasswordReset = useCallback(async (email: string): Promise<boolean> => {
-    const cleanEmail = email.trim();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setAuthError('Informe um e-mail válido para receber o link de recuperação.');
-      return false;
-    }
-    setIsSigningIn(true);
-    setAuthError(null);
-    setAuthNotice(null);
-    try {
-      await sendPasswordResetEmail(auth, cleanEmail);
-      setAuthNotice(
-        'Se este e-mail estiver cadastrado, você receberá instruções de redefinição de senha em instantes.'
-      );
-      return true;
-    } catch (error: unknown) {
-      const mapped = mapFirebaseAuthError(
-        error,
-        'Não foi possível enviar o e-mail de recuperação agora.'
-      );
-      setAuthError(mapped || null);
-      return false;
-    } finally {
-      setIsSigningIn(false);
-    }
-  }, []);
+  const sendPasswordReset = useCallback(
+    async (email: string): Promise<boolean> => {
+      if (inFlightAuthRef.current) return false;
+      inFlightAuthRef.current = true;
+      setIsSigningIn(true);
+      setAuthError(null);
+      setAuthErrorMeta(null);
+      setAuthNotice(null);
+      setAuthWarning(null);
+
+      try {
+        const result = await executeSendPasswordResetFlow(email, {
+          sendResetEmail: (cleanEmail) => sendPasswordResetEmail(auth, cleanEmail),
+        });
+        if (result.ok) {
+          setAuthNotice(result.notice);
+          return true;
+        }
+        applyError(result.error);
+        return false;
+      } finally {
+        inFlightAuthRef.current = false;
+        setIsSigningIn(false);
+      }
+    },
+    [applyError]
+  );
 
   const resendVerificationEmail = useCallback(async (): Promise<boolean> => {
-    if (!auth.currentUser) return false;
+    if (inFlightAuthRef.current) return false;
+    inFlightAuthRef.current = true;
     setIsSigningIn(true);
     setAuthError(null);
+    setAuthErrorMeta(null);
     setAuthNotice(null);
+    setAuthWarning(null);
+
     try {
-      await sendEmailVerification(auth.currentUser);
-      setAuthNotice('Novo link de verificação enviado! Confirme seu e-mail e clique em "Atualizar Sessão".');
-      return true;
-    } catch (error: unknown) {
-      const mapped = mapFirebaseAuthError(
-        error,
-        'Não foi possível reenviar o e-mail de verificação agora.'
-      );
-      setAuthError(mapped || null);
+      const result = await executeResendVerificationFlow({
+        getCurrentUser: () => auth.currentUser,
+        sendVerification: (current) => sendEmailVerification(current),
+      });
+      if (result.ok) {
+        setAuthNotice(result.notice);
+        return true;
+      }
+      applyError(result.error);
       return false;
     } finally {
+      inFlightAuthRef.current = false;
       setIsSigningIn(false);
     }
-  }, []);
+  }, [applyError]);
 
   const refreshSession = useCallback(async (): Promise<boolean> => {
-    if (!auth.currentUser) return false;
+    if (inFlightAuthRef.current) return false;
+    inFlightAuthRef.current = true;
     setIsSigningIn(true);
     setAuthError(null);
+    setAuthErrorMeta(null);
+    setAuthNotice(null);
+    setAuthWarning(null);
+
     try {
-      await reload(auth.currentUser);
-      await auth.currentUser.getIdToken(true);
-      setUser(auth.currentUser);
-      setAuthNotice('Credencial de sessão renovada com sucesso.');
-      return true;
-    } catch (error: unknown) {
-      const mapped = mapFirebaseAuthError(
-        error,
-        'Não foi possível renovar sua sessão agora. Tente entrar novamente.'
-      );
-      setAuthError(mapped || null);
+      const result = await executeRefreshSessionFlow({
+        getCurrentUser: () => auth.currentUser,
+        reloadUser: (current) => reload(current),
+      });
+      if (result.ok && result.user) {
+        setUser(result.user);
+        setSessionRevision((prev) => prev + 1);
+        setAuthNotice(result.notice);
+        setAuthWarning(result.warning);
+        return true;
+      }
+      applyError(result.error);
       return false;
     } finally {
+      inFlightAuthRef.current = false;
       setIsSigningIn(false);
     }
-  }, []);
+  }, [applyError]);
 
   const signOutUser = useCallback(async () => {
+    if (inFlightAuthRef.current) return;
+    inFlightAuthRef.current = true;
+    setIsSigningIn(true);
     setAuthError(null);
+    setAuthErrorMeta(null);
     setAuthNotice(null);
+    setAuthWarning(null);
+
     try {
       await signOut(auth);
+      setUser(null);
+      setSessionRevision((prev) => prev + 1);
     } catch {
       setAuthError('Não foi possível encerrar a sessão agora.');
+    } finally {
+      inFlightAuthRef.current = false;
+      setIsSigningIn(false);
     }
   }, []);
 
   const deleteUserAccount = useCallback(async (): Promise<boolean> => {
-    const current = auth.currentUser;
-    if (!current) return false;
+    if (inFlightAuthRef.current) return false;
+    inFlightAuthRef.current = true;
     setIsSigningIn(true);
     setAuthError(null);
+    setAuthErrorMeta(null);
     setAuthNotice(null);
+    setAuthWarning(null);
+
     try {
-      if (current.emailVerified) {
-        await purgeAllUserCloudData(current.uid);
+      const result = await executeDeleteAccountFlow({
+        getCurrentUser: () => auth.currentUser,
+        purgeCloudData: (uid) => purgeAllUserCloudData(uid),
+        deleteAuthUser: (current) => deleteUser(current),
+      });
+
+      if (result.ok) {
+        setUser(null);
+        setSessionRevision((prev) => prev + 1);
+        setAuthNotice(result.notice);
+        return true;
       }
-      await deleteUser(current);
-      setUser(null);
-      setAuthNotice('Sua conta e dados na nuvem foram removidos permanentemente (LGPD).');
-      return true;
-    } catch (error: unknown) {
-      const mapped = mapFirebaseAuthError(
-        error,
-        'Não foi possível excluir sua conta agora. Tente sair e entrar novamente antes de repetir.'
-      );
-      setAuthError(mapped || null);
+      applyError(result.error);
       return false;
     } finally {
+      inFlightAuthRef.current = false;
       setIsSigningIn(false);
     }
-  }, []);
+  }, [applyError]);
 
   const value = useMemo<FirebaseAuthContextValue>(
     () => ({
@@ -310,8 +465,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       authReady,
       isSigningIn,
       authError,
+      authErrorMeta,
       authNotice,
+      authWarning,
+      persistenceMode,
+      sessionRevision,
       signInWithGoogle,
+      signInWithGoogleRedirect,
       signUpWithEmail,
       signInWithEmail,
       sendPasswordReset,
@@ -326,8 +486,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       authReady,
       isSigningIn,
       authError,
+      authErrorMeta,
       authNotice,
+      authWarning,
+      persistenceMode,
+      sessionRevision,
       signInWithGoogle,
+      signInWithGoogleRedirect,
       signUpWithEmail,
       signInWithEmail,
       sendPasswordReset,

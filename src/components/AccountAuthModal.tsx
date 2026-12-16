@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   LogIn,
@@ -11,6 +11,9 @@ import {
   MailCheck,
   AlertTriangle,
   Activity,
+  Eye,
+  EyeOff,
+  ExternalLink,
 } from 'lucide-react';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
 import { apiFetch, safeParseResponseJson } from '../utils/apiClient';
@@ -38,6 +41,13 @@ interface BackendUsageSummary {
   remainingCalls: number;
 }
 
+function formatProviderLabel(providerIds: string[]): string {
+  const labels: string[] = [];
+  if (providerIds.includes('google.com')) labels.push('Google');
+  if (providerIds.includes('password')) labels.push('E-mail e senha');
+  return labels.length > 0 ? labels.join(' · ') : 'Firebase Auth';
+}
+
 export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
   isOpen,
   onClose,
@@ -46,10 +56,14 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
 }) => {
   const {
     user,
+    authReady,
     isSigningIn,
     authError,
+    authErrorMeta,
     authNotice,
+    authWarning,
     signInWithGoogle,
+    signInWithGoogleRedirect,
     signUpWithEmail,
     signInWithEmail,
     sendPasswordReset,
@@ -64,6 +78,7 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
@@ -71,6 +86,8 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
   const [backendSession, setBackendSession] = useState<VerifiedBackendSession | null>(null);
   const [backendUsage, setBackendUsage] = useState<BackendUsageSummary | null>(null);
   const [backendCheckError, setBackendCheckError] = useState<string | null>(null);
+
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -82,12 +99,24 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
   }, [isOpen, onClose]);
 
   useEffect(() => {
-    if (!isOpen) {
+    if (isOpen) {
+      closeBtnRef.current?.focus();
+    } else {
       setShowDeleteConfirm(false);
       setDeleteConfirmText('');
       setBackendCheckError(null);
+      setShowPassword(false);
     }
   }, [isOpen]);
+
+  // Reset backend verification snapshot whenever authenticated identity changes or signs out
+  useEffect(() => {
+    setBackendSession(null);
+    setBackendUsage(null);
+    setBackendCheckError(null);
+    setShowDeleteConfirm(false);
+    setDeleteConfirmText('');
+  }, [user?.uid]);
 
   const handleVerifyBackendSession = async () => {
     setIsCheckingBackend(true);
@@ -124,16 +153,19 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
 
   const handleEmailFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSigningIn) return;
     try {
       if (mode === 'login') {
         const signed = await signInWithEmail(email, password);
         if (signed) {
           setPassword('');
+          setShowPassword(false);
         }
       } else if (mode === 'register') {
         const created = await signUpWithEmail(name, email, password);
         if (created) {
           setPassword('');
+          setShowPassword(false);
         }
       } else {
         await sendPasswordReset(email);
@@ -143,11 +175,32 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
     }
   };
 
+  const handleGooglePopupClick = async () => {
+    if (isSigningIn) return;
+    clearAuthMessages();
+    const signed = await signInWithGoogle();
+    if (signed) {
+      setPassword('');
+    }
+  };
+
+  const handleGoogleRedirectClick = async () => {
+    if (isSigningIn) return;
+    clearAuthMessages();
+    await signInWithGoogleRedirect();
+  };
+
+  const currentHostname =
+    typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
+  const providerIds = user?.providerData?.map((p) => p.providerId).filter(Boolean) ?? [];
+  const hasValidationError = Boolean(authError && authErrorMeta?.code.startsWith('validation/'));
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Conta, Autenticação e Privacidade"
+      aria-labelledby="account-auth-modal-title"
+      aria-describedby="account-auth-modal-subtitle"
       data-testid="account-auth-modal"
       className="fixed inset-0 z-50 flex items-end md:items-center justify-center p-0 md:p-4"
     >
@@ -162,14 +215,21 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-slate-800 bg-slate-900/90">
           <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-semibold text-slate-100">
+            <h2
+              id="account-auth-modal-title"
+              className="text-sm sm:text-base font-semibold text-slate-100"
+            >
               {user ? 'Minha Conta & Segurança' : 'Entrar ou Criar Conta'}
             </h2>
-            <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+            <p
+              id="account-auth-modal-subtitle"
+              className="text-[11px] text-slate-400 mt-0.5 truncate"
+            >
               Firebase Authentication · Sincronização segura e isolamento por usuário
             </p>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             aria-label="Fechar"
@@ -184,31 +244,93 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
           {authError && (
             <div
               role="alert"
-              className="text-xs text-rose-200 bg-rose-950/50 border border-rose-500/40 rounded-xl px-3.5 py-2.5 leading-relaxed"
+              aria-live="assertive"
+              data-testid="auth-modal-error"
+              className="text-xs text-rose-200 bg-rose-950/50 border border-rose-500/40 rounded-xl px-3.5 py-3 space-y-2.5 leading-relaxed"
             >
-              {authError}
+              <p>{authError}</p>
+
+              {authErrorMeta?.suggestRedirectFallback && !user && (
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void handleGoogleRedirectClick()}
+                  data-testid="auth-modal-google-redirect-btn"
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Entrar com Google via redirecionamento</span>
+                </button>
+              )}
+
+              {authErrorMeta?.isProviderDisabled && !user && mode !== 'reset' && (
+                <div className="pt-1 border-t border-rose-500/25 space-y-2">
+                  <p className="text-[11px] text-rose-200/90">
+                    Para administradores do projeto: ative <strong>E-mail/senha</strong> em{' '}
+                    <span className="font-mono">
+                      Firebase Console &gt; Authentication &gt; Sign-in method
+                    </span>
+                    .
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => void handleGooglePopupClick()}
+                    data-testid="auth-modal-fallback-google-btn"
+                    className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Entrar agora com Google</span>
+                  </button>
+                </div>
+              )}
+
+              {authErrorMeta?.isUnauthorizedDomain && currentHostname && (
+                <p className="text-[11px] text-rose-200/90 font-mono bg-rose-950/70 rounded-lg px-2.5 py-1.5 break-all">
+                  Domínio atual: {currentHostname}
+                </p>
+              )}
+            </div>
+          )}
+
+          {authWarning && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="auth-modal-warning"
+              className="text-xs text-amber-200 bg-amber-950/40 border border-amber-500/40 rounded-xl px-3.5 py-2.5 leading-relaxed"
+            >
+              {authWarning}
             </div>
           )}
 
           {authNotice && (
             <div
               role="status"
+              aria-live="polite"
+              data-testid="auth-modal-notice"
               className="text-xs text-emerald-200 bg-emerald-950/40 border border-emerald-500/40 rounded-xl px-3.5 py-2.5 leading-relaxed"
             >
               {authNotice}
             </div>
           )}
 
-          {!user ? (
+          {!authReady ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="py-10 flex flex-col items-center justify-center gap-2.5 text-center"
+            >
+              <RefreshCw className="w-5 h-5 text-amber-400 animate-spin" />
+              <p className="text-xs text-slate-300">Verificando sessão autenticada...</p>
+            </div>
+          ) : !user ? (
             <div className="space-y-4">
               {/* Primary Google Auth CTA */}
               <button
                 type="button"
                 disabled={isSigningIn}
-                onClick={async () => {
-                  clearAuthMessages();
-                  await signInWithGoogle();
-                }}
+                onClick={() => void handleGooglePopupClick()}
                 data-testid="auth-modal-google-btn"
                 className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 transition-colors cursor-pointer"
               >
@@ -225,6 +347,7 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
               {/* Auth Mode Tabs */}
               <div
                 role="tablist"
+                aria-label="Modo de acesso por e-mail"
                 className="grid grid-cols-3 gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg"
               >
                 {(
@@ -238,12 +361,15 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                     key={tab.id}
                     type="button"
                     role="tab"
+                    id={`auth-tab-${tab.id}`}
                     aria-selected={mode === tab.id}
+                    aria-controls="auth-email-form-panel"
+                    disabled={isSigningIn}
                     onClick={() => {
                       clearAuthMessages();
                       setMode(tab.id);
                     }}
-                    className={`min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 ${
                       mode === tab.id
                         ? 'bg-slate-800 text-amber-300 font-semibold'
                         : 'text-slate-400 hover:text-slate-200'
@@ -255,7 +381,14 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
               </div>
 
               {/* Email / Password Form */}
-              <form onSubmit={handleEmailFormSubmit} className="space-y-3">
+              <form
+                id="auth-email-form-panel"
+                role="tabpanel"
+                aria-labelledby={`auth-tab-${mode}`}
+                noValidate
+                onSubmit={handleEmailFormSubmit}
+                className="space-y-3"
+              >
                 {mode === 'register' && (
                   <div className="space-y-1">
                     <label
@@ -266,13 +399,17 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                     </label>
                     <input
                       id="auth-name"
+                      name="name"
                       type="text"
                       required
                       maxLength={120}
+                      autoComplete="name"
+                      disabled={isSigningIn}
+                      aria-invalid={hasValidationError && name.trim().length < 2}
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Seu nome ou nome do estúdio"
-                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
                     />
                   </div>
                 )}
@@ -286,13 +423,17 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                   </label>
                   <input
                     id="auth-email"
+                    name="email"
                     type="email"
                     required
                     autoComplete="email"
+                    inputMode="email"
+                    disabled={isSigningIn}
+                    aria-invalid={hasValidationError && !email.includes('@')}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="voce@empresa.com"
-                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
                   />
                 </div>
 
@@ -304,17 +445,32 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                     >
                       Senha
                     </label>
-                    <input
-                      id="auth-password"
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Mínimo 6 caracteres"
-                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
-                    />
+                    <div className="relative">
+                      <input
+                        id="auth-password"
+                        name="password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                        disabled={isSigningIn}
+                        aria-invalid={hasValidationError && password.length < 6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Mínimo 6 caracteres"
+                        className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-3 pr-10 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSigningIn}
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                        aria-pressed={showPassword}
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -395,12 +551,8 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Conta criada em</span>
-                    <span className="text-slate-300">
-                      {user.metadata.creationTime
-                        ? new Date(user.metadata.creationTime).toLocaleDateString('pt-BR')
-                        : '—'}
-                    </span>
+                    <span className="text-slate-500 block">Método de acesso</span>
+                    <span className="text-slate-300">{formatProviderLabel(providerIds)}</span>
                   </div>
                   <div>
                     <span className="text-slate-500 block">Último acesso</span>
@@ -426,7 +578,8 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                       type="button"
                       disabled={isSigningIn}
                       onClick={() => void resendVerificationEmail()}
-                      className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer"
+                      data-testid="auth-modal-resend-verification-btn"
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
                     >
                       <MailCheck className="w-3.5 h-3.5" />
                       <span>Reenviar E-mail de Verificação</span>
@@ -439,7 +592,8 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                     type="button"
                     disabled={isSigningIn}
                     onClick={() => void refreshSession()}
-                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+                    data-testid="auth-modal-refresh-session-btn"
+                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isSigningIn ? 'animate-spin' : ''}`} />
                     <span>Renovar Sessão</span>
@@ -448,9 +602,9 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                   {onSyncNowToCloud && user.emailVerified && (
                     <button
                       type="button"
-                      disabled={cloudSyncState === 'syncing'}
+                      disabled={cloudSyncState === 'syncing' || isSigningIn}
                       onClick={onSyncNowToCloud}
-                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-emerald-300 border border-emerald-500/40 hover:bg-slate-700 cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-emerald-300 border border-emerald-500/40 hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
                       <span>Sincronizar Nuvem</span>
@@ -459,12 +613,13 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
 
                   <button
                     type="button"
+                    disabled={isSigningIn}
                     onClick={async () => {
                       await signOutUser();
                       onClose();
                     }}
                     data-testid="auth-modal-signout-btn"
-                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 cursor-pointer ml-auto"
+                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 disabled:opacity-60 cursor-pointer ml-auto"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>Sair</span>
@@ -481,10 +636,10 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={isCheckingBackend}
+                    disabled={isCheckingBackend || isSigningIn}
                     onClick={() => void handleVerifyBackendSession()}
                     data-testid="btn-verify-backend-session"
-                    className="min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-amber-300 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-amber-300 border border-slate-700 hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
                   >
                     {isCheckingBackend ? 'Verificando...' : 'Verificar Agora'}
                   </button>
@@ -521,20 +676,23 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                 {!showDeleteConfirm ? (
                   <button
                     type="button"
+                    disabled={isSigningIn}
                     onClick={() => setShowDeleteConfirm(true)}
-                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/40 hover:bg-rose-500/25 cursor-pointer"
+                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/40 hover:bg-rose-500/25 disabled:opacity-60 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Excluir Conta e Dados na Nuvem</span>
                   </button>
                 ) : (
                   <div className="space-y-2 pt-1">
-                    <p className="text-[11px] text-rose-200">
+                    <label htmlFor="delete-account-confirm" className="block text-[11px] text-rose-200">
                       Digite <strong>EXCLUIR</strong> para confirmar a remoção permanente:
-                    </p>
+                    </label>
                     <div className="flex gap-2">
                       <input
+                        id="delete-account-confirm"
                         type="text"
+                        disabled={isSigningIn}
                         value={deleteConfirmText}
                         onChange={(e) => setDeleteConfirmText(e.target.value)}
                         placeholder="EXCLUIR"

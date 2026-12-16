@@ -3483,7 +3483,18 @@ export default function App() {
             </button>
 
             {/* Firebase Auth / Cloud Account Button */}
-            {cloudUser ? (
+            {!authReady ? (
+              <button
+                type="button"
+                disabled
+                data-testid="header-auth-loading"
+                title="Restaurando sessão..."
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium bg-slate-900 text-slate-400 border border-slate-800 opacity-75 whitespace-nowrap"
+              >
+                <Cloud className="w-3.5 h-3.5 text-slate-500 animate-pulse shrink-0" />
+                <span className="hidden md:inline">Sessão...</span>
+              </button>
+            ) : cloudUser ? (
               <button
                 type="button"
                 onClick={() => setIsAccountModalOpen(true)}

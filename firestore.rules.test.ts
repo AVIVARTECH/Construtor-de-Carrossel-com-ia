@@ -64,6 +64,14 @@ test('firestore.rules enforces all Eight Pillars and guards every collection dec
   assert.ok(RULES_TEXT.includes('allow list: if false;'));
   assert.ok(RULES_TEXT.includes('existing().ownerId == request.auth.uid'));
   assert.ok(RULES_TEXT.includes('allow delete: if isVerifiedOwner(userId) && isValidId(userId);'));
+  // 13: Passwords and raw auth tokens must NEVER be stored or permitted in Firestore schemas or rules
+  for (const [entityName, entityDef] of Object.entries(BLUEPRINT.entities as Record<string, { properties?: Record<string, unknown> }>)) {
+    const props = Object.keys(entityDef.properties || {});
+    assert.ok(!props.includes('password'), `Entity ${entityName} must never store passwords`);
+    assert.ok(!props.includes('passwordHash'), `Entity ${entityName} must never store password hashes`);
+    assert.ok(!props.includes('idToken'), `Entity ${entityName} must never store ID tokens`);
+  }
+  assert.ok(!RULES_TEXT.includes("'password'"));
 });
 
 test('client payload builders enforce exact firebase-blueprint.json bounds and strip base64 images', () => {
