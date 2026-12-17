@@ -14,9 +14,13 @@ import {
   Eye,
   EyeOff,
   ExternalLink,
+  Copy,
+  Check,
 } from 'lucide-react';
+import { firebaseProjectId } from '../firebase';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
 import { apiFetch, safeParseResponseJson } from '../utils/apiClient';
+import { buildFirebaseConsoleAuthUrls } from '../utils/firebaseAuthLogic';
 
 interface AccountAuthModalProps {
   isOpen: boolean;
@@ -86,6 +90,7 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
   const [backendSession, setBackendSession] = useState<VerifiedBackendSession | null>(null);
   const [backendUsage, setBackendUsage] = useState<BackendUsageSummary | null>(null);
   const [backendCheckError, setBackendCheckError] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -192,8 +197,20 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
 
   const currentHostname =
     typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
+  const consoleAuthUrls = buildFirebaseConsoleAuthUrls(firebaseProjectId);
   const providerIds = user?.providerData?.map((p) => p.providerId).filter(Boolean) ?? [];
   const hasValidationError = Boolean(authError && authErrorMeta?.code.startsWith('validation/'));
+
+  const handleCopyHostname = async () => {
+    if (!currentHostname || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(currentHostname);
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2500);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
 
   return (
     <div
@@ -264,7 +281,7 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
               )}
 
               {authErrorMeta?.isProviderDisabled && !user && mode !== 'reset' && (
-                <div className="pt-1 border-t border-rose-500/25 space-y-2">
+                <div className="pt-1.5 border-t border-rose-500/25 space-y-2">
                   <p className="text-[11px] text-rose-200/90">
                     Para administradores do projeto: ative <strong>E-mail/senha</strong> em{' '}
                     <span className="font-mono">
@@ -272,23 +289,68 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                     </span>
                     .
                   </p>
-                  <button
-                    type="button"
-                    disabled={isSigningIn}
-                    onClick={() => void handleGooglePopupClick()}
-                    data-testid="auth-modal-fallback-google-btn"
-                    className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    <span>Entrar agora com Google</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSigningIn}
+                      onClick={() => void handleGooglePopupClick()}
+                      data-testid="auth-modal-fallback-google-btn"
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>Entrar agora com Google</span>
+                    </button>
+                    {consoleAuthUrls && (
+                      <a
+                        href={consoleAuthUrls.providersUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-rose-100 border border-rose-400/40 hover:bg-slate-800"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Abrir Sign-in method</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
               )}
 
               {authErrorMeta?.isUnauthorizedDomain && currentHostname && (
-                <p className="text-[11px] text-rose-200/90 font-mono bg-rose-950/70 rounded-lg px-2.5 py-1.5 break-all">
-                  Domínio atual: {currentHostname}
-                </p>
+                <div className="pt-1.5 border-t border-rose-500/25 space-y-2">
+                  <div className="flex items-center justify-between gap-2 bg-rose-950/70 rounded-lg px-2.5 py-1.5">
+                    <span className="text-[11px] text-rose-100 font-mono break-all">
+                      {currentHostname}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyHostname()}
+                      className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-[11px] text-rose-100 border border-rose-400/40 hover:bg-slate-800 cursor-pointer"
+                    >
+                      {copiedDomain ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-400" />
+                          <span>Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copiar</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {consoleAuthUrls && (
+                    <a
+                      href={consoleAuthUrls.authorizedDomainsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-rose-100 border border-rose-400/40 hover:bg-slate-800"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Abrir Authorized domains</span>
+                    </a>
+                  )}
+                </div>
               )}
             </div>
           )}

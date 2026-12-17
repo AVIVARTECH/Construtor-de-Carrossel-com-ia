@@ -1,5 +1,6 @@
 import type { CarouselBriefing, SlideItem } from './carouselLogic.ts';
 import { EVALUATOR_CONTRACT_VERSION, type CarouselDecisionReport } from './decisionLogic.ts';
+import type { FactualClaimRecord } from './factualIntegrity.ts';
 
 export type ScoreOriginKind = 'deterministic_rule' | 'model_estimate' | 'human_review';
 
@@ -101,6 +102,7 @@ const PERCENT_STAT_REGEX = /\b(\d{2,4}%)(?:\s+(?:mais|menos|de|dos|das|maior|men
 const MULTIPLIER_REGEX = /\b(\d+(?:[.,]\d+)?x)\s+(?:mais|maior|r[aá]pido|melhor|reten[cç][aã]o|convers[aã]o|alcance)/gi;
 const GUARANTEE_REGEX = /\b(garantid[oa]s?|comprovad[oa]s?\s+cientificamente|100%\s+eficaz|nunca\s+falha|sempre\s+funciona)\b/gi;
 const SOURCE_MARKER_REGEX = /\b(fonte|estudo|pesquisa|segundo|conforme|ibge|harvard|mit|oms|who|dados\s+de|relat[oó]rio|refer[eê]ncia|http:\/\/|https:\/\/|\(\d{4}\))\b/i;
+const CAPTION_RECAP_LINE_REGEX = /^\s*(?:0?\d{1,2}\s*[.):\-–—]|[-•*▪]|slide\s*\d+|l[aâ]mina\s*\d+)\b/i;
 
 function normalizeTimeUnit(rawUnit: string): 'min' | 'hour' | 'day' | 'week' {
   const u = rawUnit.toLowerCase();
@@ -117,6 +119,54 @@ function formatTimeUnitLabel(unit: 'min' | 'hour' | 'day' | 'week', value: numbe
   return value === 1 ? '1 semana' : `${value} semanas`;
 }
 
+function normalizeComparisonText(value: string): string {
+  return (value || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function buildClaimResolutionKey(slideNumber: number, excerpt: string): string {
+  return `${slideNumber}:${normalizeComparisonText(excerpt)}`;
+}
+
+function extractGlobalCaptionLines(caption: string, slides: SlideItem[]): string {
+  if (!caption || !caption.trim()) return '';
+  const bodyHeadlinesNormalized = slides
+    .filter((s) => s.slideNumber > 1)
+    .map((s) => normalizeComparisonText(s.headline))
+    .filter((h) => h.length >= 12);
+
+  return caption
+    .split(/\r?\n/)
+    .filter((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return false;
+      // Numbered / bulleted slide recaps in captions summarize individual steps rather than setting a global cover promise
+      if (CAPTION_RECAP_LINE_REGEX.test(line)) return false;
+      const normalizedLine = normalizeComparisonText(line);
+      if (bodyHeadlinesNormalized.some((h) => normalizedLine.includes(h))) return false;
+      return true;
+    })
+    .join('\n');
+}
+
+function isConflictingDurationPair(
+  anchorValue: number,
+  bodyValue: number,
+  unit: 'min' | 'hour' | 'day' | 'week'
+): boolean {
+  if (anchorValue === bodyValue) return false;
+  return (
+    bodyValue > anchorValue ||
+    (unit === 'min' &&
+      Math.abs(bodyValue - anchorValue) <= 10 &&
+      bodyValue >= Math.floor(anchorValue * 0.6))
+  );
+}
+
 export function detectInternalContradictions(
   briefing: CarouselBriefing,
   slides: SlideItem[],
@@ -125,7 +175,7 @@ export function detectInternalContradictions(
   const findings: InternalContradictionFinding[] = [];
   if (slides.length === 0) return findings;
 
-  // 1. Cross-slide / caption duration contradictions (e.g., cover/caption says "10 minutos" and slide 4 says "15 minutos")
+  // 1. Cross-slide / caption duration contradictions (e.g., cover/caption promises "10 minutos" and slide 4 mentions "15 minutos")
   interface DurationMention {
     locationLabel: string;
     slideNumber: number;
@@ -156,23 +206,85 @@ export function detectInternalContradictions(
     const combined = `${slide.kicker} ${slide.headline} ${slide.body}`;
     collectDurations(combined, slide.slideNumber, `Slide ${String(slide.slideNumber).padStart(2, '0')}`);
   }
-  collectDurations(caption, 0, 'Legenda');
 
-  // Compare cover/caption commitment durations against conflicting durations of the same unit in body slides
-  const anchorMentions = mentions.filter((m) => m.slideNumber === 1 || m.slideNumber === 0);
+  // Only inspect global caption promises (excluding slide-by-slide recap lines that echo individual body slides)
+  const globalCaptionText = extractGlobalCaptionLines(caption, slides);
+  collectDurations(globalCaptionText, 0, 'Legenda');
+
+  const coverMentions = mentions.filter((m) => m.slideNumber === 1);
+  const captionMentions = mentions.filter((m) => m.slideNumber === 0);
   const bodyMentions = mentions.filter((m) => m.slideNumber > 1);
 
+  const bodyValuesByUnit = new Map<DurationMention['unit'], Set<number>>();
+  for (const bm of bodyMentions) {
+    const set = bodyValuesByUnit.get(bm.unit) ?? new Set<number>();
+    set.add(bm.value);
+    bodyValuesByUnit.set(bm.unit, set);
+  }
+
+  const coverValuesByUnit = new Map<DurationMention['unit'], Set<number>>();
+  for (const cm of coverMentions) {
+    const set = coverValuesByUnit.get(cm.unit) ?? new Set<number>();
+    set.add(cm.value);
+    coverValuesByUnit.set(cm.unit, set);
+  }
+
   const reportedPairs = new Set<string>();
-  for (const anchor of anchorMentions) {
+
+  // 1a. Direct conflict between Cover (Slide 01) and global Caption promise on the same time unit
+  for (const cover of coverMentions) {
+    for (const cap of captionMentions) {
+      if (cover.unit !== cap.unit || cover.value === cap.value) continue;
+      const bodyValues = bodyValuesByUnit.get(cover.unit);
+      // Skip if caption is merely referencing a smaller sub-step that exists in a body slide
+      if (cap.value < cover.value && bodyValues?.has(cap.value)) continue;
+      if (
+        !isConflictingDurationPair(cover.value, cap.value, cover.unit) &&
+        !isConflictingDurationPair(cap.value, cover.value, cover.unit)
+      ) {
+        continue;
+      }
+
+      const pairKey = `cover-caption:${cover.unit}:${Math.min(cover.value, cap.value)}-${Math.max(cover.value, cap.value)}`;
+      if (reportedPairs.has(pairKey)) continue;
+      reportedPairs.add(pairKey);
+
+      findings.push({
+        id: `contradiction-caption-cover-${cover.value}-${cap.value}`,
+        kind: 'caption_slide_conflict',
+        severity: 'bloqueador',
+        summary: `Conflito de tempo entre Capa e Legenda: Slide 01 promete "${formatTimeUnitLabel(cover.unit, cover.value)}", mas a Legenda informa "${formatTimeUnitLabel(cap.unit, cap.value)}".`,
+        evidence: [
+          `Slide 01: "${cover.raw}"`,
+          `Legenda: "${cap.raw}"`,
+        ],
+        affectedSlideNumbers: [1],
+        recommendation: 'Alinhe o tempo prometido no Slide 01 e na Legenda para evitar quebra de expectativa antes da publicação.',
+      });
+    }
+  }
+
+  // 1b. Compare Cover first, then non-recap Caption promises, against body slides
+  const orderedAnchors = [...coverMentions, ...captionMentions];
+  for (const anchor of orderedAnchors) {
+    // If a caption mention already echoes one of multiple distinct body-slide durations (and is NOT the cover promise),
+    // treat it as a faithful reference to that step rather than a conflicting global promise against other steps.
+    if (anchor.slideNumber === 0) {
+      const bodyValues = bodyValuesByUnit.get(anchor.unit);
+      const coverValues = coverValuesByUnit.get(anchor.unit);
+      if (
+        bodyValues &&
+        bodyValues.size > 1 &&
+        bodyValues.has(anchor.value) &&
+        !coverValues?.has(anchor.value)
+      ) {
+        continue;
+      }
+    }
+
     for (const body of bodyMentions) {
       if (anchor.unit !== body.unit) continue;
-      if (anchor.value === body.value) continue;
-      // Ignore obvious cumulative totals when body clearly states a small sub-step like "2 minutos" vs "10 minutos"
-      // Flag when body duration EXCEEDS the cover/caption promise OR closely competes with the headline promise (e.g. 10 min vs 15 min)
-      const isDirectConflict =
-        body.value > anchor.value ||
-        (anchor.unit === 'min' && Math.abs(body.value - anchor.value) <= 10 && body.value >= Math.floor(anchor.value * 0.6));
-      if (!isDirectConflict) continue;
+      if (!isConflictingDurationPair(anchor.value, body.value, anchor.unit)) continue;
 
       const pairKey = `${anchor.unit}:${Math.min(anchor.value, body.value)}-${Math.max(anchor.value, body.value)}:${body.slideNumber}`;
       if (reportedPairs.has(pairKey)) continue;
@@ -198,7 +310,7 @@ export function detectInternalContradictions(
 
   // 2. Numerical list promise vs available middle slides (1 idea per middle slide + dedicated final slide)
   const coverText = `${slides[0]?.headline || ''} ${briefing.theme || ''}`;
-  const promiseMatch = /\b([2-9]|1[0-2])\s+(estrat[eé]gias?|passos?|dicas?|erros?|h[aá]bitos?|princ[ií]pios?|m[eé]todos?|ferramentas?|motivos?|sinais?|pilares?|li[cç][oõ]es?|regras?|etapas?)\b/i.exec(
+  const promiseMatch = /\b([2-9]|1[0-2])\s+(estrat[eé]gias?|passos?|dicas?|sistemas?|erros?|h[aá]bitos?|princ[ií]pios?|m[eé]todos?|ferramentas?|motivos?|sinais?|pilares?|li[cç][oõ]es?|regras?|etapas?)\b/i.exec(
     coverText
   );
   if (promiseMatch) {
@@ -284,6 +396,7 @@ export function evaluateUniversalInvariants(params: {
   caption?: string;
   hashtags?: string[];
   modelReport?: CarouselDecisionReport | null;
+  resolvedClaims?: FactualClaimRecord[];
   requireCommercialCta?: boolean;
   optionalFrameworksEnabled?: boolean;
   canUndo?: boolean;
@@ -293,13 +406,38 @@ export function evaluateUniversalInvariants(params: {
     slides,
     caption = '',
     modelReport = null,
+    resolvedClaims = [],
     requireCommercialCta = true,
     optionalFrameworksEnabled = true,
     canUndo = true,
   } = params;
 
   const contradictions = detectInternalContradictions(briefing, slides, caption);
-  const unsourcedClaims = detectUnsourcedHighRiskClaims(slides, caption);
+  const rawUnsourcedClaims = detectUnsourcedHighRiskClaims(slides, caption);
+
+  // Reconcile detected unsourced claims with user-reviewed claim records from Integridade Factual
+  const resolvedClaimMap = new Map<string, FactualClaimRecord>();
+  for (const rec of resolvedClaims) {
+    resolvedClaimMap.set(buildClaimResolutionKey(rec.slideNumber, rec.excerpt), rec);
+  }
+
+  const isClaimResolvedByUser = (alert: UnsourcedClaimAlert): boolean => {
+    const exactMatch = resolvedClaimMap.get(buildClaimResolutionKey(alert.slideNumber, alert.excerpt));
+    const matched =
+      exactMatch ??
+      resolvedClaims.find((rec) => {
+        if (rec.slideNumber !== alert.slideNumber) return false;
+        const alertNorm = normalizeComparisonText(alert.excerpt);
+        const recNorm = normalizeComparisonText(rec.excerpt);
+        return Boolean(alertNorm && recNorm && (alertNorm.includes(recNorm) || recNorm.includes(alertNorm)));
+      });
+    if (!matched) return false;
+    if (matched.status === 'contraditoria') return false;
+    return matched.status !== 'pendente' || Boolean(matched.source?.trim());
+  };
+
+  const unsourcedClaims = rawUnsourcedClaims.filter((alert) => !isClaimResolvedByUser(alert));
+  const contradictoryClaims = resolvedClaims.filter((rec) => rec.status === 'contraditoria');
 
   const themeTokens = (briefing.theme || '')
     .toLowerCase()
@@ -346,8 +484,10 @@ export function evaluateUniversalInvariants(params: {
       contradictions.length === 0
         ? 'Nenhuma contradição numérica ou de tempo detectada entre capa, slides e legenda.'
         : contradictions[0].summary,
-    evidence: contradictions.flatMap((c) => c.evidence),
-    affectedSlideNumbers: Array.from(new Set(contradictions.flatMap((c) => c.affectedSlideNumbers))),
+    evidence: Array.from(new Set(contradictions.flatMap((c) => c.evidence))),
+    affectedSlideNumbers: Array.from(
+      new Set(contradictions.flatMap((c) => c.affectedSlideNumbers))
+    ).sort((a, b) => a - b),
     recommendedAction: contradictions[0]?.recommendation ?? null,
   };
 
@@ -355,20 +495,40 @@ export function evaluateUniversalInvariants(params: {
   const claimInvariant: InvariantCheckResult = {
     id: 'factual_claim_traceability',
     label: 'Rastreabilidade de Afirmações e Evidências',
-    status: unsourcedClaims.length > 0 ? 'atencao' : 'ok',
+    status:
+      contradictoryClaims.length > 0
+        ? 'bloqueador'
+        : unsourcedClaims.length > 0
+        ? 'atencao'
+        : 'ok',
     origin: 'deterministic_rule',
     summary:
-      unsourcedClaims.length === 0
-        ? 'Nenhuma estatística, multiplicador ou garantia sem fonte detectada.'
+      contradictoryClaims.length > 0
+        ? `${contradictoryClaims.length} afirmação(ões) marcada(s) como contraditória(s) exige(m) reconciliação antes da publicação.`
+        : unsourcedClaims.length === 0
+        ? 'Nenhuma estatística, multiplicador ou garantia pendente de fonte detectada.'
         : `${unsourcedClaims.length} alegação(ões) numérica(s) ou garantia(s) sem fonte/contexto — sinalizadas como pendentes para verificação.`,
-    evidence: unsourcedClaims.map(
-      (c) => `${c.slideNumber === 0 ? 'Legenda' : `Slide ${String(c.slideNumber).padStart(2, '0')}`}: "${c.excerpt}" (${c.status})`
-    ),
+    evidence: [
+      ...contradictoryClaims.map(
+        (c) =>
+          `${c.slideNumber === 0 ? 'Legenda' : `Slide ${String(c.slideNumber).padStart(2, '0')}`}: "${c.excerpt}" (contraditória)`
+      ),
+      ...unsourcedClaims.map(
+        (c) =>
+          `${c.slideNumber === 0 ? 'Legenda' : `Slide ${String(c.slideNumber).padStart(2, '0')}`}: "${c.excerpt}" (${c.status})`
+      ),
+    ],
     affectedSlideNumbers: Array.from(
-      new Set(unsourcedClaims.map((c) => c.slideNumber).filter((n) => n > 0))
-    ),
+      new Set(
+        [...contradictoryClaims, ...unsourcedClaims]
+          .map((c) => c.slideNumber)
+          .filter((n) => n > 0)
+      )
+    ).sort((a, b) => a - b),
     recommendedAction:
-      unsourcedClaims.length > 0
+      contradictoryClaims.length > 0
+        ? 'Corrija ou remova as afirmações marcadas como contraditórias nos slides sinalizados antes de exportar.'
+        : unsourcedClaims.length > 0
         ? 'Adicione fonte e data verificáveis para cada estatística ou reformule como observação qualificada/experiência sem número não verificado.'
         : null,
   };
@@ -376,7 +536,8 @@ export function evaluateUniversalInvariants(params: {
   // Invariant 4: Visual Format & Clipping Risk (Deterministic text-length + format check)
   const overloadedSlides = slides
     .filter((s) => (s.headline?.trim().length || 0) > 110 || (s.body?.trim().length || 0) > 220)
-    .map((s) => s.slideNumber);
+    .map((s) => s.slideNumber)
+    .sort((a, b) => a - b);
   const visualFormatInvariant: InvariantCheckResult = {
     id: 'visual_format_integrity',
     label: 'Integridade Visual no Formato Escolhido',
@@ -472,9 +633,33 @@ export function evaluateUniversalInvariants(params: {
       severity: durationBlockers.length > 0 ? 'bloqueador' : 'alta',
       rootCause: 'Inconsistência numérica ou de tempo entre promessa e entrega',
       groupedSymptoms: contradictions.map((c) => c.summary),
-      evidence: contradictions.flatMap((c) => c.evidence).slice(0, 4),
-      affectedSlideNumbers: Array.from(new Set(contradictions.flatMap((c) => c.affectedSlideNumbers))),
+      evidence: Array.from(new Set(contradictions.flatMap((c) => c.evidence))).slice(0, 4),
+      affectedSlideNumbers: Array.from(
+        new Set(contradictions.flatMap((c) => c.affectedSlideNumbers))
+      ).sort((a, b) => a - b),
       action: contradictions[0].recommendation,
+    });
+  }
+
+  if (contradictoryClaims.length > 0) {
+    priorityFixes.push({
+      id: 'fix-root-contradictory-claims',
+      severity: 'bloqueador',
+      rootCause: 'Afirmações marcadas como contraditórias na revisão factual',
+      groupedSymptoms: contradictoryClaims.map(
+        (c) =>
+          `${c.slideNumber === 0 ? 'Legenda' : `Slide ${String(c.slideNumber).padStart(2, '0')}`}: "${c.excerpt}" conflita com outro trecho da peça`
+      ),
+      evidence: contradictoryClaims
+        .map(
+          (c) =>
+            `${c.slideNumber === 0 ? 'Legenda' : `Slide ${String(c.slideNumber).padStart(2, '0')}`}: "${c.excerpt}"`
+        )
+        .slice(0, 3),
+      affectedSlideNumbers: Array.from(
+        new Set(contradictoryClaims.map((c) => c.slideNumber).filter((n) => n > 0))
+      ).sort((a, b) => a - b),
+      action: 'Concilie os dados conflitantes nos slides indicados ou remova a afirmação inconsistente.',
     });
   }
 
@@ -486,11 +671,11 @@ export function evaluateUniversalInvariants(params: {
       groupedSymptoms: unsourcedClaims.map(
         (c) => `${c.slideNumber === 0 ? 'Legenda' : `Slide ${String(c.slideNumber).padStart(2, '0')}`}: "${c.excerpt}" pendente de evidência`
       ),
-      evidence: unsourcedClaims.map((c) => c.note).slice(0, 3),
+      evidence: Array.from(new Set(unsourcedClaims.map((c) => c.note))).slice(0, 3),
       affectedSlideNumbers: Array.from(
         new Set(unsourcedClaims.map((c) => c.slideNumber).filter((n) => n > 0))
-      ),
-      action: 'Informe a fonte real com data ou reescreva a passagem em tom qualitativo sem estatística sem lastro.',
+      ).sort((a, b) => a - b),
+      action: 'Informe a fonte real com data em Integridade Factual ou reescreva a passagem em tom qualitativo sem estatística sem lastro.',
     });
   }
 
@@ -520,7 +705,7 @@ export function evaluateUniversalInvariants(params: {
           (s) => `Slide ${String(s.slideNumber).padStart(2, '0')} (${s.impactPercent}% estimado): ${s.criticalDiagnosis || s.headline.slice(0, 60)}`
         ),
         evidence: weakestSlides.map((s) => `Estimativa IA: ${s.impactPercent}% no Slide ${String(s.slideNumber).padStart(2, '0')}`),
-        affectedSlideNumbers: weakestSlides.map((s) => s.slideNumber),
+        affectedSlideNumbers: weakestSlides.map((s) => s.slideNumber).sort((a, b) => a - b),
         action: 'Refine apenas os slides sinalizados preservando os demais trechos já aprovados.',
       });
     }

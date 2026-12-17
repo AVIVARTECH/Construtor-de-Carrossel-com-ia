@@ -138,12 +138,17 @@ export function extractFactualClaims(
         seen.add(dedupeKey);
 
         const id = `claim-s${slideNumber}-${spec.kind}-${claims.length + 1}`;
-        const hasSource = Boolean(inlineSourceMatch);
-        const defaultStatus: ClaimVerificationStatus = hasSource ? 'sustentada' : 'pendente';
-        const override = overridesByClaimId[id];
+        const stableKey = `${slideNumber}:${excerpt.toLowerCase()}`;
+        const hasInlineSource = Boolean(inlineSourceMatch);
+        const override = overridesByClaimId[id] ?? overridesByClaimId[stableKey];
+        const finalSource = override?.source ?? (inlineSourceMatch ? inlineSourceMatch[0].trim() : null);
+        const defaultStatus: ClaimVerificationStatus = hasInlineSource
+          ? 'sustentada'
+          : finalSource && finalSource.trim().length > 0
+          ? 'fornecida_pelo_usuario'
+          : 'pendente';
 
         const finalStatus = override?.status ?? defaultStatus;
-        const finalSource = override?.source ?? (inlineSourceMatch ? inlineSourceMatch[0].trim() : null);
         const finalDate = override?.date ?? (inlineYearMatch ? inlineYearMatch[1] : null);
         const snippetStart = Math.max(0, match.index - 28);
         const snippetEnd = Math.min(text.length, match.index + excerpt.length + 42);

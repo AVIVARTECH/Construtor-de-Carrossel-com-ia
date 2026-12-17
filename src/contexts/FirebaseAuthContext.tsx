@@ -30,6 +30,7 @@ import { auth, googleProvider } from '../firebase';
 import { purgeAllUserCloudData } from '../utils/firebaseStudioSync';
 import {
   configureAuthPersistenceWithFallback,
+  createAuthOperationGuard,
   executeDeleteAccountFlow,
   executeGooglePopupSignInFlow,
   executeGoogleRedirectSignInFlow,
@@ -105,7 +106,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [sessionRevision, setSessionRevision] = useState(0);
 
   // Prevents concurrent auth operations (e.g. rapid double-clicks or racing Google + Email actions)
-  const inFlightAuthRef = useRef(false);
+  const authGuardRef = useRef(createAuthOperationGuard());
   // Guarantees setPersistence completes before any user-triggered sign-in/sign-up operation
   const persistencePromiseRef = useRef<Promise<AuthPersistenceMode> | null>(null);
 
@@ -190,71 +191,63 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setAuthErrorMeta(mapped);
   }, []);
 
-  const signInWithGoogle = useCallback(async (): Promise<User | null> => {
-    if (inFlightAuthRef.current) return null;
-    inFlightAuthRef.current = true;
-    setIsSigningIn(true);
-    setAuthError(null);
-    setAuthErrorMeta(null);
-    setAuthNotice(null);
-    setAuthWarning(null);
+  const runExclusiveAuthAction = useCallback(
+    async <T,>(action: () => Promise<T>, fallbackWhenBusy: T): Promise<T> => {
+      return authGuardRef.current.runExclusive(async () => {
+        setIsSigningIn(true);
+        setAuthError(null);
+        setAuthErrorMeta(null);
+        setAuthNotice(null);
+        setAuthWarning(null);
+        try {
+          return await action();
+        } finally {
+          setIsSigningIn(false);
+        }
+      }, fallbackWhenBusy);
+    },
+    []
+  );
 
-    try {
-      const result = await executeGooglePopupSignInFlow({
-        ensurePersistence: ensurePersistenceReady,
-        signInWithPopup: () => signInWithPopup(auth, googleProvider),
-      });
+  const signInWithGoogle = useCallback(
+    () =>
+      runExclusiveAuthAction<User | null>(async () => {
+        const result = await executeGooglePopupSignInFlow({
+          ensurePersistence: ensurePersistenceReady,
+          signInWithPopup: () => signInWithPopup(auth, googleProvider),
+        });
 
-      if (result.user) {
-        setUser(result.user);
-        setSessionRevision((prev) => prev + 1);
-        setAuthNotice(result.notice);
-        return result.user;
-      }
+        if (result.user) {
+          setUser(result.user);
+          setSessionRevision((prev) => prev + 1);
+          setAuthNotice(result.notice);
+          return result.user;
+        }
 
-      applyError(result.error);
-      return null;
-    } finally {
-      inFlightAuthRef.current = false;
-      setIsSigningIn(false);
-    }
-  }, [applyError, ensurePersistenceReady]);
-
-  const signInWithGoogleRedirect = useCallback(async (): Promise<void> => {
-    if (inFlightAuthRef.current) return;
-    inFlightAuthRef.current = true;
-    setIsSigningIn(true);
-    setAuthError(null);
-    setAuthErrorMeta(null);
-    setAuthNotice(null);
-    setAuthWarning(null);
-
-    try {
-      const result = await executeGoogleRedirectSignInFlow({
-        ensurePersistence: ensurePersistenceReady,
-        signInWithRedirect: () => signInWithRedirect(auth, googleProvider),
-      });
-
-      if (!result.initiated) {
         applyError(result.error);
-      }
-    } finally {
-      inFlightAuthRef.current = false;
-      setIsSigningIn(false);
-    }
-  }, [applyError, ensurePersistenceReady]);
+        return null;
+      }, null),
+    [applyError, ensurePersistenceReady, runExclusiveAuthAction]
+  );
+
+  const signInWithGoogleRedirect = useCallback(
+    () =>
+      runExclusiveAuthAction<void>(async () => {
+        const result = await executeGoogleRedirectSignInFlow({
+          ensurePersistence: ensurePersistenceReady,
+          signInWithRedirect: () => signInWithRedirect(auth, googleProvider),
+        });
+
+        if (!result.initiated) {
+          applyError(result.error);
+        }
+      }, undefined),
+    [applyError, ensurePersistenceReady, runExclusiveAuthAction]
+  );
 
   const signUpWithEmail = useCallback(
-    async (name: string, email: string, password: string): Promise<User | null> => {
-      if (inFlightAuthRef.current) return null;
-      inFlightAuthRef.current = true;
-      setIsSigningIn(true);
-      setAuthError(null);
-      setAuthErrorMeta(null);
-      setAuthNotice(null);
-      setAuthWarning(null);
-
-      try {
+    (name: string, email: string, password: string) =>
+      runExclusiveAuthAction<User | null>(async () => {
         await ensurePersistenceReady();
         const result = await executeSignUpWithEmailFlow(
           { name, email, password },
@@ -279,25 +272,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         applyError(result.error);
         return null;
-      } finally {
-        inFlightAuthRef.current = false;
-        setIsSigningIn(false);
-      }
-    },
-    [applyError, ensurePersistenceReady]
+      }, null),
+    [applyError, ensurePersistenceReady, runExclusiveAuthAction]
   );
 
   const signInWithEmail = useCallback(
-    async (email: string, password: string): Promise<User | null> => {
-      if (inFlightAuthRef.current) return null;
-      inFlightAuthRef.current = true;
-      setIsSigningIn(true);
-      setAuthError(null);
-      setAuthErrorMeta(null);
-      setAuthNotice(null);
-      setAuthWarning(null);
-
-      try {
+    (email: string, password: string) =>
+      runExclusiveAuthAction<User | null>(async () => {
         await ensurePersistenceReady();
         const result = await executeSignInWithEmailFlow(
           { email, password },
@@ -317,25 +298,13 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         applyError(result.error);
         return null;
-      } finally {
-        inFlightAuthRef.current = false;
-        setIsSigningIn(false);
-      }
-    },
-    [applyError, ensurePersistenceReady]
+      }, null),
+    [applyError, ensurePersistenceReady, runExclusiveAuthAction]
   );
 
   const sendPasswordReset = useCallback(
-    async (email: string): Promise<boolean> => {
-      if (inFlightAuthRef.current) return false;
-      inFlightAuthRef.current = true;
-      setIsSigningIn(true);
-      setAuthError(null);
-      setAuthErrorMeta(null);
-      setAuthNotice(null);
-      setAuthWarning(null);
-
-      try {
+    (email: string) =>
+      runExclusiveAuthAction<boolean>(async () => {
         const result = await executeSendPasswordResetFlow(email, {
           sendResetEmail: (cleanEmail) => sendPasswordResetEmail(auth, cleanEmail),
         });
@@ -345,119 +314,81 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         applyError(result.error);
         return false;
-      } finally {
-        inFlightAuthRef.current = false;
-        setIsSigningIn(false);
-      }
-    },
-    [applyError]
+      }, false),
+    [applyError, runExclusiveAuthAction]
   );
 
-  const resendVerificationEmail = useCallback(async (): Promise<boolean> => {
-    if (inFlightAuthRef.current) return false;
-    inFlightAuthRef.current = true;
-    setIsSigningIn(true);
-    setAuthError(null);
-    setAuthErrorMeta(null);
-    setAuthNotice(null);
-    setAuthWarning(null);
+  const resendVerificationEmail = useCallback(
+    () =>
+      runExclusiveAuthAction<boolean>(async () => {
+        const result = await executeResendVerificationFlow({
+          getCurrentUser: () => auth.currentUser,
+          sendVerification: (current) => sendEmailVerification(current),
+        });
+        if (result.ok) {
+          setAuthNotice(result.notice);
+          return true;
+        }
+        applyError(result.error);
+        return false;
+      }, false),
+    [applyError, runExclusiveAuthAction]
+  );
 
-    try {
-      const result = await executeResendVerificationFlow({
-        getCurrentUser: () => auth.currentUser,
-        sendVerification: (current) => sendEmailVerification(current),
-      });
-      if (result.ok) {
-        setAuthNotice(result.notice);
-        return true;
-      }
-      applyError(result.error);
-      return false;
-    } finally {
-      inFlightAuthRef.current = false;
-      setIsSigningIn(false);
-    }
-  }, [applyError]);
+  const refreshSession = useCallback(
+    () =>
+      runExclusiveAuthAction<boolean>(async () => {
+        const result = await executeRefreshSessionFlow({
+          getCurrentUser: () => auth.currentUser,
+          reloadUser: (current) => reload(current),
+        });
+        if (result.ok && result.user) {
+          setUser(result.user);
+          setSessionRevision((prev) => prev + 1);
+          setAuthNotice(result.notice);
+          setAuthWarning(result.warning);
+          return true;
+        }
+        applyError(result.error);
+        return false;
+      }, false),
+    [applyError, runExclusiveAuthAction]
+  );
 
-  const refreshSession = useCallback(async (): Promise<boolean> => {
-    if (inFlightAuthRef.current) return false;
-    inFlightAuthRef.current = true;
-    setIsSigningIn(true);
-    setAuthError(null);
-    setAuthErrorMeta(null);
-    setAuthNotice(null);
-    setAuthWarning(null);
+  const signOutUser = useCallback(
+    () =>
+      runExclusiveAuthAction<void>(async () => {
+        try {
+          await signOut(auth);
+          setUser(null);
+          setSessionRevision((prev) => prev + 1);
+        } catch {
+          setAuthError('Não foi possível encerrar a sessão agora.');
+        }
+      }, undefined),
+    [runExclusiveAuthAction]
+  );
 
-    try {
-      const result = await executeRefreshSessionFlow({
-        getCurrentUser: () => auth.currentUser,
-        reloadUser: (current) => reload(current),
-      });
-      if (result.ok && result.user) {
-        setUser(result.user);
-        setSessionRevision((prev) => prev + 1);
-        setAuthNotice(result.notice);
-        setAuthWarning(result.warning);
-        return true;
-      }
-      applyError(result.error);
-      return false;
-    } finally {
-      inFlightAuthRef.current = false;
-      setIsSigningIn(false);
-    }
-  }, [applyError]);
+  const deleteUserAccount = useCallback(
+    () =>
+      runExclusiveAuthAction<boolean>(async () => {
+        const result = await executeDeleteAccountFlow({
+          getCurrentUser: () => auth.currentUser,
+          purgeCloudData: (uid) => purgeAllUserCloudData(uid),
+          deleteAuthUser: (current) => deleteUser(current),
+        });
 
-  const signOutUser = useCallback(async () => {
-    if (inFlightAuthRef.current) return;
-    inFlightAuthRef.current = true;
-    setIsSigningIn(true);
-    setAuthError(null);
-    setAuthErrorMeta(null);
-    setAuthNotice(null);
-    setAuthWarning(null);
-
-    try {
-      await signOut(auth);
-      setUser(null);
-      setSessionRevision((prev) => prev + 1);
-    } catch {
-      setAuthError('Não foi possível encerrar a sessão agora.');
-    } finally {
-      inFlightAuthRef.current = false;
-      setIsSigningIn(false);
-    }
-  }, []);
-
-  const deleteUserAccount = useCallback(async (): Promise<boolean> => {
-    if (inFlightAuthRef.current) return false;
-    inFlightAuthRef.current = true;
-    setIsSigningIn(true);
-    setAuthError(null);
-    setAuthErrorMeta(null);
-    setAuthNotice(null);
-    setAuthWarning(null);
-
-    try {
-      const result = await executeDeleteAccountFlow({
-        getCurrentUser: () => auth.currentUser,
-        purgeCloudData: (uid) => purgeAllUserCloudData(uid),
-        deleteAuthUser: (current) => deleteUser(current),
-      });
-
-      if (result.ok) {
-        setUser(null);
-        setSessionRevision((prev) => prev + 1);
-        setAuthNotice(result.notice);
-        return true;
-      }
-      applyError(result.error);
-      return false;
-    } finally {
-      inFlightAuthRef.current = false;
-      setIsSigningIn(false);
-    }
-  }, [applyError]);
+        if (result.ok) {
+          setUser(null);
+          setSessionRevision((prev) => prev + 1);
+          setAuthNotice(result.notice);
+          return true;
+        }
+        applyError(result.error);
+        return false;
+      }, false),
+    [applyError, runExclusiveAuthAction]
+  );
 
   const value = useMemo<FirebaseAuthContextValue>(
     () => ({

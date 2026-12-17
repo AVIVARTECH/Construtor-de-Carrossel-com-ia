@@ -887,3 +887,82 @@ export async function executeDeleteAccountFlow<TUser extends MinimalAuthUser>(de
     };
   }
 }
+
+export interface AuthOperationGuard {
+  isBusy: () => boolean;
+  runExclusive: <T>(operation: () => Promise<T>, fallbackWhenBusy: T) => Promise<T>;
+}
+
+/**
+ * Prevents concurrent authentication requests (e.g. rapid double-clicks or racing Google + Email actions)
+ * from creating duplicate popups, conflicting state transitions, or race conditions.
+ */
+export function createAuthOperationGuard(): AuthOperationGuard {
+  let active = false;
+  return {
+    isBusy: () => active,
+    runExclusive: async <T>(operation: () => Promise<T>, fallbackWhenBusy: T): Promise<T> => {
+      if (active) {
+        return fallbackWhenBusy;
+      }
+      active = true;
+      try {
+        return await operation();
+      } finally {
+        active = false;
+      }
+    },
+  };
+}
+
+export interface FirebaseConsoleAuthUrls {
+  providersUrl: string;
+  authorizedDomainsUrl: string;
+}
+
+const VALID_FIREBASE_PROJECT_ID = /^[a-z][a-z0-9-]{4,62}$/;
+
+/**
+ * Builds strict, safe Firebase Console deep links for Authentication providers and Authorized domains.
+ * Returns null if the projectId is empty, a remix placeholder, or malformed.
+ */
+export function buildFirebaseConsoleAuthUrls(
+  projectId: string | null | undefined
+): FirebaseConsoleAuthUrls | null {
+  const clean = typeof projectId === 'string' ? projectId.trim() : '';
+  if (!clean || clean === 'remixed-project-id' || !VALID_FIREBASE_PROJECT_ID.test(clean)) {
+    return null;
+  }
+  const base = `https://console.firebase.google.com/project/${encodeURIComponent(clean)}/authentication`;
+  return {
+    providersUrl: `${base}/providers`,
+    authorizedDomainsUrl: `${base}/settings`,
+  };
+}
+
+export interface TokenBearingAuthLike {
+  currentUser: { getIdToken: (forceRefresh?: boolean) => Promise<string> } | null;
+  authStateReady?: () => Promise<void>;
+}
+
+/**
+ * Resolves the current Firebase ID Token after awaiting persisted auth state hydration,
+ * preventing unauthenticated race conditions immediately after page reloads.
+ */
+export async function resolveAuthBearerToken(
+  authLike: TokenBearingAuthLike,
+  forceRefresh = false
+): Promise<string | null> {
+  try {
+    if (typeof authLike.authStateReady === 'function') {
+      await authLike.authStateReady();
+    }
+    const user = authLike.currentUser;
+    if (!user) return null;
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
+

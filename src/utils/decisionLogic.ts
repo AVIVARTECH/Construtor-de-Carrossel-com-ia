@@ -487,6 +487,110 @@ export const SLIDE_IMPACT_LABELS: Record<string, string> = {
   excelente: 'Destaque',
 };
 
+/**
+ * Builds an ordered 5-level (0..4) role-aware linear rubric for Gemini Decision 1 per-slide scoring.
+ * Aligns per-slide granularity with the 6 global Marketing 4.0 rubrics (0/25/50/75/100%) so strong,
+ * role-faithful slides are not artificially compressed to 67% on a 4-level scale, while genuinely weak
+ * or generic slides still score cleanly below 80%.
+ */
+export function buildRoleAwareSlideImpactCriteria(
+  slideNumber: number,
+  totalSlides: number
+): string[] {
+  const safeTotal = Math.max(1, totalSlides);
+  const isCover = slideNumber === 1;
+  const isFinal = safeTotal > 1 && slideNumber === safeTotal;
+
+  if (isCover) {
+    return [
+      'O Slide 1 (capa) está genérico, confuso, com cara de anúncio frio ou sem motivo para interromper o scroll.',
+      'O Slide 1 (capa) é previsível ("Como fazer...", "Dicas de...") ou vago, com baixa retenção na Regra dos 5 Segundos.',
+      'O Slide 1 (capa) apresenta o tema com clareza básica, mas ainda falta contraste, tensão ou especificidade para travar a rolagem.',
+      'O Slide 1 (capa) traz gancho específico, humano e claro que desperta interesse real para deslizar no celular.',
+      'O Slide 1 (capa) entrega gancho irresistível na Regra dos 5 Segundos, linguagem natural, especificidade concreta e retenção imediata.',
+    ];
+  }
+
+  if (isFinal) {
+    return [
+      `O Slide ${slideNumber} (fechamento) está genérico, sem verbo de ação claro ou desconectado da promessa do carrossel.`,
+      `O Slide ${slideNumber} (fechamento) traz chamada tímida ou clichê ("Salve agora"), gerando fricção para agir.`,
+      `O Slide ${slideNumber} (fechamento) apresenta CTA compreensível, mas falta transformação concreta ou motivo claro para salvar e compartilhar.`,
+      `O Slide ${slideNumber} (fechamento) conecta a transformação central a um CTA claro, sem fricção e incentivo real de salvamento/compartilhamento.`,
+      `O Slide ${slideNumber} (fechamento) entrega fechamento exemplar: transformação tangível, verbo de ação direto, micro-recompensa clara e forte Apologia.`,
+    ];
+  }
+
+  return [
+    `O Slide ${slideNumber} está genérico, confuso, robótico ou empilha ideias demais sem clareza.`,
+    `O Slide ${slideNumber} é superficial, abstrato ou denso demais para leitura rápida em tela de celular.`,
+    `O Slide ${slideNumber} comunica uma ideia válida no tema, mas pode ganhar mais especificidade prática, contraste ou fluidez mobile.`,
+    `O Slide ${slideNumber} entrega 1 ideia clara com mecanismo prático, voz humana horizontal e ótima escaneabilidade mobile.`,
+    `O Slide ${slideNumber} entrega alto Fator UAU!, mecanismo concreto e replicável, leitura mobile em 3 segundos e forte continuidade narrativa.`,
+  ];
+}
+
+/**
+ * Anti-regression slide merger: for targeted slides, retains a rewritten slide only when its
+ * calibrated score improved or held steady (or cleared Deadly Sins without meaningful score drop),
+ * and strictly locks all non-targeted slides intact.
+ */
+export function mergeBestPolishedSlides(params: {
+  baseSlides: SlideItem[];
+  candidateSlides: SlideItem[];
+  baseReport: CarouselDecisionReport | null;
+  candidateReport: CarouselDecisionReport | null;
+  targetSlideIds: ReadonlySet<string>;
+}): {
+  mergedSlides: SlideItem[];
+  keptCandidateIds: string[];
+  revertedSlideIds: string[];
+} {
+  const { baseSlides, candidateSlides, baseReport, candidateReport, targetSlideIds } = params;
+  const keptCandidateIds: string[] = [];
+  const revertedSlideIds: string[] = [];
+
+  const mergedSlides = baseSlides.map((baseSlide, idx) => {
+    const candidateSlide = candidateSlides[idx] || baseSlide;
+    if (!targetSlideIds.has(baseSlide.id)) {
+      return baseSlide;
+    }
+
+    if (!baseReport || !candidateReport) {
+      keptCandidateIds.push(baseSlide.id);
+      return candidateSlide;
+    }
+
+    const baseScoreEntry = baseReport.slideScores.find(
+      (s) => s.slideId === baseSlide.id || s.slideNumber === baseSlide.slideNumber
+    );
+    const candScoreEntry = candidateReport.slideScores.find(
+      (s) => s.slideId === candidateSlide.id || s.slideNumber === candidateSlide.slideNumber
+    );
+
+    if (!baseScoreEntry || !candScoreEntry) {
+      keptCandidateIds.push(baseSlide.id);
+      return candidateSlide;
+    }
+
+    const baseSinsCount = baseScoreEntry.deadlySins?.length ?? 0;
+    const candSinsCount = candScoreEntry.deadlySins?.length ?? 0;
+    const improvedOrHeld = candScoreEntry.impactPercent >= baseScoreEntry.impactPercent;
+    const clearedSinsSafely =
+      candSinsCount < baseSinsCount && candScoreEntry.impactPercent >= baseScoreEntry.impactPercent - 3;
+
+    if (improvedOrHeld || clearedSinsSafely) {
+      keptCandidateIds.push(baseSlide.id);
+      return candidateSlide;
+    }
+
+    revertedSlideIds.push(baseSlide.id);
+    return baseSlide;
+  });
+
+  return { mergedSlides, keptCandidateIds, revertedSlideIds };
+}
+
 export const SLIDE_ROLE_CRITERIA: Record<string, string> = {
   capa_gancho: 'Funciona como capa ou gancho principal de abertura (Assimilação).',
   insight_valor: 'Entrega um conceito central, passo prático ou ensinamento (Atração/Arguição).',

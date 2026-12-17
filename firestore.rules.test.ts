@@ -9,6 +9,8 @@ import {
   mergeBrandKitsWithCloud,
   mergeProjectsWithCloud,
   sanitizeFirestoreDocId,
+  sanitizeHexColor,
+  sanitizeOptionalHttpsUrl,
 } from './src/utils/firebaseStudioSync';
 import { DEFAULT_BRIEFING, buildDeterministicCarousel } from './src/utils/carouselLogic';
 import { DEFAULT_TYPOGRAPHY_SETTINGS } from './src/utils/typographyLogic';
@@ -33,14 +35,19 @@ test('firestore.rules enforces all Eight Pillars and guards every collection dec
     );
   }
 
-  // Dirty Dozen Verification against Rule Guards:
+  // Dirty Dozen + Extended Hardening Verification against Rule Guards:
   // 1 & 2: Owner & Cross-tenant isolation
   assert.ok(RULES_TEXT.includes('data.ownerId == userId && data.ownerId == request.auth.uid'));
   // 3: Verified email requirement on writes
   assert.ok(RULES_TEXT.includes('request.auth.token.email_verified == true'));
-  // 4 & 5: Strict key allowlists on create and action-based affectedKeys().hasOnly on update
+  // 4 & 5: Strict key allowlists on create, nested maps, and action-based affectedKeys().hasOnly on update
   assert.ok(RULES_TEXT.includes('data.keys().hasAll('));
   assert.ok(RULES_TEXT.includes('data.keys().hasOnly('));
+  assert.ok(RULES_TEXT.includes('b.keys().hasOnly('));
+  assert.ok(RULES_TEXT.includes('typo.keys().hasOnly('));
+  assert.ok(RULES_TEXT.includes('s.keys().hasOnly('));
+  assert.ok(RULES_TEXT.includes('c.keys().hasOnly('));
+  assert.ok(RULES_TEXT.includes('colors.keys().hasOnly('));
   assert.ok(RULES_TEXT.includes('incoming().diff(existing()).affectedKeys().hasOnly('));
   // 6: Immutable ownerId and createdAt
   assert.ok(RULES_TEXT.includes('incoming().ownerId == existing().ownerId'));
@@ -48,9 +55,11 @@ test('firestore.rules enforces all Eight Pillars and guards every collection dec
   // 7: Strict server timestamp validation
   assert.ok(RULES_TEXT.includes('incoming().createdAt == request.time'));
   assert.ok(RULES_TEXT.includes('incoming().updatedAt == request.time'));
-  // 8: Path Variable Hardening (isValidId)
+  // 8: Path Variable Hardening (isValidId), Hex color regex, and HTTPS-only photoUrl
   assert.ok(RULES_TEXT.includes("id.matches('^[a-zA-Z0-9_\\\\-]+$')"));
-  // 9 & 10: Volumetric string limits and complete per-element array guarding (all 12 slides & 30 hashtags)
+  assert.ok(RULES_TEXT.includes("c.matches('^#[0-9a-fA-F]{3,8}$')"));
+  assert.ok(RULES_TEXT.includes("url.matches('^https://.*')"));
+  // 9 & 10: Volumetric string limits, base64 blocking, and complete per-element array guarding
   assert.ok(RULES_TEXT.includes('c.slides.size() >= 2 && c.slides.size() <= 12 && c.slides[0] is map'));
   assert.ok(RULES_TEXT.includes('function isValidSlideMap(s)'));
   assert.ok(RULES_TEXT.includes('isValidSlideAt(c.slides, 11)'));
@@ -58,11 +67,21 @@ test('firestore.rules enforces all Eight Pillars and guards every collection dec
   assert.ok(RULES_TEXT.includes('isValidHashtagAt(c.hashtags, 29)'));
   assert.ok(RULES_TEXT.includes('data.designPlan.keys().size() <= 30'));
   assert.ok(RULES_TEXT.includes('data.defaultPlacement.keys().size() <= 20'));
-  // 11: Master Gate on subcollection ops
+  assert.ok(RULES_TEXT.includes("(!('globalBackgroundImageDataUrl' in b) || b.globalBackgroundImageDataUrl == null)"));
+  assert.ok(RULES_TEXT.includes("(!('customImageDataUrl' in s) || s.customImageDataUrl == null)"));
+  assert.ok(RULES_TEXT.includes('c.mentorSummary.size() <= 1000'));
+  assert.ok(RULES_TEXT.includes('c.voiceIntroScript.size() <= 1000'));
+  // 11: Master Gate on subcollection ops + bounded list query cap
   assert.ok(RULES_TEXT.includes('hasParentUser(userId)'));
+  assert.ok(RULES_TEXT.includes('request.query.limit != null'));
+  assert.ok(RULES_TEXT.includes('request.query.limit <= 100'));
   // 12: PII directory enumeration blocked (no list on /users) + Secure List Queries + LGPD verified owner delete
   assert.ok(RULES_TEXT.includes('allow list: if false;'));
   assert.ok(RULES_TEXT.includes('existing().ownerId == request.auth.uid'));
+  assert.ok(
+    RULES_TEXT.includes('(resource == null || existing().ownerId == request.auth.uid)'),
+    'Subcollection allow get must tolerate resource == null for owner existence checks while enforcing ownerId on existing docs'
+  );
   assert.ok(RULES_TEXT.includes('allow delete: if isVerifiedOwner(userId) && isValidId(userId);'));
   // 13: Passwords and raw auth tokens must NEVER be stored or permitted in Firestore schemas or rules
   for (const [entityName, entityDef] of Object.entries(BLUEPRINT.entities as Record<string, { properties?: Record<string, unknown> }>)) {
@@ -74,9 +93,16 @@ test('firestore.rules enforces all Eight Pillars and guards every collection dec
   assert.ok(!RULES_TEXT.includes("'password'"));
 });
 
-test('client payload builders enforce exact firebase-blueprint.json bounds and strip base64 images', () => {
+test('client payload builders enforce exact firebase-blueprint.json bounds, strip shadow keys, reject non-https URLs, and sanitize hex colors', () => {
   assert.equal(sanitizeFirestoreDocId('../../admin?hack', 'proj'), '______admin_hack');
   assert.ok(FIREBASE_SCHEMA_LIMITS.idPattern.test(sanitizeFirestoreDocId('proj-abc_123', 'proj')));
+
+  // Scheme and hex sanitizers
+  assert.equal(sanitizeOptionalHttpsUrl('javascript:alert(1)', 500), '');
+  assert.equal(sanitizeOptionalHttpsUrl('http://insecure.example/a.png', 500), '');
+  assert.equal(sanitizeOptionalHttpsUrl('https://lh3.googleusercontent.com/a.png', 500), 'https://lh3.googleusercontent.com/a.png');
+  assert.equal(sanitizeHexColor('expression(alert(1))', '#090D16'), '#090D16');
+  assert.equal(sanitizeHexColor('#F59E0B', '#090D16'), '#F59E0B');
 
   const oversizedProject: SavedCarouselProject = {
     id: 'proj/bad id!!',
@@ -85,10 +111,15 @@ test('client payload builders enforce exact firebase-blueprint.json bounds and s
     briefing: {
       ...DEFAULT_BRIEFING,
       theme: 'T'.repeat(600),
+      platform: '' as typeof DEFAULT_BRIEFING.platform,
+      customColors: { bg: 'javascript:bad', text: '#FFFFFF', accent: 'not-hex' },
       globalBackgroundImageDataUrl: 'data:image/png;base64,AAAABBBBCCCC',
+      ...({ legacyShadowField: 'should-be-stripped' } as Record<string, unknown>),
     },
     carouselResult: {
       ...buildDeterministicCarousel(DEFAULT_BRIEFING),
+      mentorSummary: 'M'.repeat(2000),
+      voiceIntroScript: 'V'.repeat(2000),
       hashtags: Array.from({ length: 45 }, (_, i) => `#tag${i}`),
       slides: Array.from({ length: 15 }, (_, idx) => ({
         id: `slide-${idx + 1}`,
@@ -102,7 +133,12 @@ test('client payload builders enforce exact firebase-blueprint.json bounds and s
         customImageName: 'photo.jpg',
       })),
     },
-    typography: DEFAULT_TYPOGRAPHY_SETTINGS,
+    typography: {
+      ...DEFAULT_TYPOGRAPHY_SETTINGS,
+      headingFont: '',
+      headingColor: 'rgb(0,0,0)',
+      ...({ unexpectedLegacyProp: true } as Record<string, unknown>),
+    },
     designPlan: null,
     isDesignPlanApplied: false,
     designBrief: 'D'.repeat(2000),
@@ -115,7 +151,16 @@ test('client payload builders enforce exact firebase-blueprint.json bounds and s
   assert.equal(cloudDoc.ownerId, 'user_123');
   assert.equal(cloudDoc.name.length, FIREBASE_SCHEMA_LIMITS.projectNameMaxLength);
   assert.equal(cloudDoc.briefing.theme.length, FIREBASE_SCHEMA_LIMITS.themeMaxLength);
+  assert.equal(cloudDoc.briefing.platform, DEFAULT_BRIEFING.platform);
+  assert.equal(cloudDoc.briefing.customColors.bg, DEFAULT_BRIEFING.customColors.bg);
+  assert.equal(cloudDoc.briefing.customColors.accent, DEFAULT_BRIEFING.customColors.accent);
   assert.equal(cloudDoc.briefing.globalBackgroundImageDataUrl, null);
+  assert.equal('legacyShadowField' in cloudDoc.briefing, false);
+  assert.equal('unexpectedLegacyProp' in cloudDoc.typography, false);
+  assert.equal(cloudDoc.typography.headingFont, DEFAULT_TYPOGRAPHY_SETTINGS.headingFont);
+  assert.equal(cloudDoc.typography.headingColor, DEFAULT_TYPOGRAPHY_SETTINGS.headingColor);
+  assert.equal(cloudDoc.carouselResult.mentorSummary.length, 1000);
+  assert.equal(cloudDoc.carouselResult.voiceIntroScript.length, 1000);
   assert.equal(cloudDoc.carouselResult.slides.length, FIREBASE_SCHEMA_LIMITS.maxSlides);
   assert.equal(cloudDoc.carouselResult.slides[0].customImageDataUrl, null);
   assert.equal(cloudDoc.carouselResult.hashtags.length, FIREBASE_SCHEMA_LIMITS.maxHashtags);
@@ -129,11 +174,12 @@ test('client payload builders enforce exact firebase-blueprint.json bounds and s
     profileHandle: '@maestrosdaia',
     visualStyle: 'editorial_dark',
     paletteId: 'maestro_gold',
-    customColors: { bg: '#090D16', text: '#F8FAFC', accent: '#F59E0B' },
+    customColors: { bg: '#090D16', text: '#F8FAFC', accent: 'bad-color' },
     typography: DEFAULT_TYPOGRAPHY_SETTINGS,
   };
   const cloudKit = buildCloudBrandKitData('user_123', kit);
   assert.equal(cloudKit.name.length, FIREBASE_SCHEMA_LIMITS.kitNameMaxLength);
+  assert.equal(cloudKit.customColors.accent, DEFAULT_BRIEFING.customColors.accent);
   assert.equal(cloudKit.defaultPlacement, null);
 });
 

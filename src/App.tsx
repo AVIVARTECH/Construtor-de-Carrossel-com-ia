@@ -237,7 +237,9 @@ export default function App() {
     authReady,
     isSigningIn,
     authError,
+    authErrorMeta,
     signInWithGoogle,
+    signInWithGoogleRedirect,
     signOutUser,
   } = useFirebaseAuth();
   const [cloudSyncState, setCloudSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>(
@@ -1848,6 +1850,13 @@ export default function App() {
 
   const handleSyncNowToCloud = useCallback(async () => {
     if (!cloudUser || !cloudUid) return;
+    if (!cloudUser.emailVerified) {
+      setCloudSyncState('idle');
+      setCloudSyncError(
+        'Verifique seu e-mail na janela Minha Conta antes de sincronizar projetos no Firestore.'
+      );
+      return;
+    }
     setCloudSyncState('syncing');
     setCloudSyncError(null);
     try {
@@ -4772,9 +4781,15 @@ export default function App() {
         cloudUser={cloudUser}
         isSigningIn={isSigningIn}
         authError={authError}
+        suggestGoogleRedirect={Boolean(authErrorMeta?.suggestRedirectFallback)}
         cloudSyncState={cloudSyncState}
         cloudSyncError={cloudSyncError}
         onSignInWithGoogle={handleGoogleSignIn}
+        onSignInWithGoogleRedirect={() => void signInWithGoogleRedirect()}
+        onOpenAccountModal={() => {
+          setIsProjectsModalOpen(false);
+          setIsAccountModalOpen(true);
+        }}
         onSignOut={handleGoogleSignOut}
         onSyncNowToCloud={handleSyncNowToCloud}
       />

@@ -101,3 +101,111 @@ test('buildProtectedSlideEditDiffs flags modifications to previously approved sl
   assert.equal(slide4Diff?.wasPreviouslyApproved, false);
   assert.equal(slide4Diff?.requiresExplicitConfirmation, false);
 });
+
+test('default and custom deterministic carousels with slide-recap captions produce zero false-positive duration blockers or unsourced claims', async () => {
+  const { DEFAULT_BRIEFING, buildDeterministicCarousel } = await import('./carouselLogic.ts');
+
+  const defaultCarousel = buildDeterministicCarousel(DEFAULT_BRIEFING);
+  const defaultAssessment = evaluateUniversalInvariants({
+    briefing: DEFAULT_BRIEFING,
+    slides: defaultCarousel.slides,
+    caption: defaultCarousel.caption,
+  });
+
+  assert.equal(defaultAssessment.contradictions.length, 0);
+  assert.equal(defaultAssessment.unsourcedClaims.length, 0);
+  assert.equal(defaultAssessment.topPriorityFixes.length, 0);
+  assert.equal(defaultAssessment.overallStatus, 'pronto_para_revisao');
+
+  const customBriefing = {
+    ...DEFAULT_BRIEFING,
+    theme: '3 passos para organizar sua rotina semanal de estudos',
+    slideCount: 5,
+  };
+  const customCarousel = buildDeterministicCarousel(customBriefing);
+  const customAssessment = evaluateUniversalInvariants({
+    briefing: customBriefing,
+    slides: customCarousel.slides,
+    caption: customCarousel.caption,
+  });
+
+  assert.equal(customAssessment.contradictions.length, 0);
+  assert.equal(customAssessment.unsourcedClaims.length, 0);
+  assert.equal(customAssessment.overallStatus, 'pronto_para_revisao');
+});
+
+test('detectInternalContradictions catches genuine cover-vs-caption duration conflicts while ignoring slide-recap list lines', () => {
+  const f = BIBLICAL_READING_7_SLIDE_FIXTURE;
+  const alignedSlides = f.slides.map((s) =>
+    s.slideNumber === 4
+      ? { ...s, headline: 'Reserve 10 minutos sem interrupções de celular' }
+      : s
+  );
+
+  const conflicts = detectInternalContradictions(
+    f.briefing,
+    alignedSlides,
+    'Você precisa de 20 minutos por dia para construir constância espiritual.\n\n01. Escolha um horário fixo\n03. Reserve 10 minutos sem interrupções'
+  );
+
+  assert.ok(conflicts.length >= 1);
+  const capConflict = conflicts.find((c) => c.kind === 'caption_slide_conflict');
+  assert.ok(capConflict, 'Expected caption_slide_conflict between cover (10 min) and caption global promise (20 min)');
+  assert.equal(capConflict.severity, 'bloqueador');
+  assert.deepEqual(capConflict.affectedSlideNumbers, [1]);
+});
+
+test('evaluateUniversalInvariants clears resolved factual claims and escalates contradictory claims from Integridade Factual', async () => {
+  const { extractFactualClaims } = await import('./factualIntegrity.ts');
+  const f = BIBLICAL_READING_7_SLIDE_FIXTURE;
+  const alignedSlides = f.slides.map((s) =>
+    s.slideNumber === 4
+      ? { ...s, headline: 'Reserve 10 minutos sem interrupções de celular' }
+      : s
+  );
+
+  // Before user resolution: 300% claim triggers attention + priority fix
+  const unresolved = evaluateUniversalInvariants({
+    briefing: f.briefing,
+    slides: alignedSlides,
+    caption: f.caption,
+    requireCommercialCta: false,
+  });
+  assert.equal(unresolved.overallStatus, 'requer_ajustes');
+  assert.equal(unresolved.unsourcedClaims.length, 1);
+
+  // After user provides a source via stable key in Integridade Factual: alert clears cleanly
+  const registryResolved = extractFactualClaims(alignedSlides, f.caption, {
+    '3:300%': { source: 'Pesquisa interna de retenção (2026)', date: '2026' },
+  });
+  assert.equal(registryResolved.highRiskPendingCount, 0);
+
+  const resolvedAssessment = evaluateUniversalInvariants({
+    briefing: f.briefing,
+    slides: alignedSlides,
+    caption: f.caption,
+    resolvedClaims: registryResolved.claims,
+    requireCommercialCta: false,
+  });
+  assert.equal(resolvedAssessment.unsourcedClaims.length, 0);
+  assert.equal(resolvedAssessment.overallStatus, 'pronto_para_revisao');
+
+  // If user marks the claim as contradictory: escalates to bloqueador
+  const registryContradictory = extractFactualClaims(alignedSlides, f.caption, {
+    '3:300%': { status: 'contraditoria' },
+  });
+  const contradictoryAssessment = evaluateUniversalInvariants({
+    briefing: f.briefing,
+    slides: alignedSlides,
+    caption: f.caption,
+    resolvedClaims: registryContradictory.claims,
+    requireCommercialCta: false,
+  });
+  assert.equal(contradictoryAssessment.overallStatus, 'bloqueado_por_inconsistencia');
+  assert.ok(
+    contradictoryAssessment.topPriorityFixes.some(
+      (fix) => fix.id === 'fix-root-contradictory-claims' && fix.severity === 'bloqueador'
+    )
+  );
+});
+

@@ -50,9 +50,12 @@ interface ProjectsAndBackupModalProps {
   cloudUser?: User | null;
   isSigningIn?: boolean;
   authError?: string | null;
+  suggestGoogleRedirect?: boolean;
   cloudSyncState?: 'idle' | 'syncing' | 'synced' | 'error';
   cloudSyncError?: string | null;
   onSignInWithGoogle?: () => void;
+  onSignInWithGoogleRedirect?: () => void;
+  onOpenAccountModal?: () => void;
   onSignOut?: () => void;
   onSyncNowToCloud?: () => void;
 }
@@ -81,9 +84,12 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
   cloudUser = null,
   isSigningIn = false,
   authError = null,
+  suggestGoogleRedirect = false,
   cloudSyncState = 'idle',
   cloudSyncError = null,
   onSignInWithGoogle,
+  onSignInWithGoogleRedirect,
+  onOpenAccountModal,
   onSignOut,
   onSyncNowToCloud,
 }) => {
@@ -291,43 +297,69 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
                       </div>
                       <p className="text-[11px] text-slate-400">
                         {cloudUser
-                          ? cloudSyncState === 'syncing'
+                          ? !cloudUser.emailVerified
+                            ? 'Confirme seu e-mail na janela Minha Conta para ativar a sincronização no Firestore.'
+                            : cloudSyncState === 'syncing'
                             ? 'Sincronizando projetos e kits de marca com o Firestore...'
                             : cloudSyncState === 'error'
                             ? 'Atenção: erro parcial de sincronização (cópia local preservada).'
                             : 'Projetos e Kits de Marca sincronizados entre seus dispositivos.'
-                          : 'Entre com sua conta Google para salvar e acessar seus carrosséis e Kits de Marca em qualquer dispositivo.'}
+                          : 'Entre com Google ou e-mail e senha para salvar e acessar seus carrosséis e Kits de Marca em qualquer dispositivo.'}
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     {!cloudUser ? (
-                      <button
-                        type="button"
-                        disabled={isSigningIn || !onSignInWithGoogle}
-                        onClick={onSignInWithGoogle}
-                        data-testid="modal-google-signin"
-                        className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                      >
-                        <LogIn className="w-3.5 h-3.5" />
-                        <span>{isSigningIn ? 'Entrando...' : 'Entrar com Google'}</span>
-                      </button>
-                    ) : (
                       <>
-                        {onSyncNowToCloud && (
+                        <button
+                          type="button"
+                          disabled={isSigningIn || !onSignInWithGoogle}
+                          onClick={onSignInWithGoogle}
+                          data-testid="modal-google-signin"
+                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                        >
+                          <LogIn className="w-3.5 h-3.5" />
+                          <span>{isSigningIn ? 'Entrando...' : 'Entrar com Google'}</span>
+                        </button>
+                        {onOpenAccountModal && (
                           <button
                             type="button"
-                            disabled={cloudSyncState === 'syncing'}
-                            onClick={onSyncNowToCloud}
-                            data-testid="modal-cloud-sync-now"
-                            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-emerald-300 border border-emerald-500/35 hover:bg-slate-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                            disabled={isSigningIn}
+                            onClick={onOpenAccountModal}
+                            data-testid="modal-open-account-auth"
+                            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
                           >
-                            <RefreshCw
-                              className={`w-3.5 h-3.5 ${cloudSyncState === 'syncing' ? 'animate-spin' : ''}`}
-                            />
-                            <span>Sincronizar</span>
+                            <span>E-mail / Conta</span>
                           </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {!cloudUser.emailVerified && onOpenAccountModal ? (
+                          <button
+                            type="button"
+                            onClick={onOpenAccountModal}
+                            data-testid="modal-verify-email-account"
+                            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer whitespace-nowrap"
+                          >
+                            <span>Verificar E-mail</span>
+                          </button>
+                        ) : (
+                          onSyncNowToCloud && (
+                            <button
+                              type="button"
+                              disabled={cloudSyncState === 'syncing'}
+                              onClick={onSyncNowToCloud}
+                              data-testid="modal-cloud-sync-now"
+                              className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-emerald-300 border border-emerald-500/35 hover:bg-slate-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${cloudSyncState === 'syncing' ? 'animate-spin' : ''}`}
+                              />
+                              <span>Sincronizar</span>
+                            </button>
+                          )
                         )}
                         {onSignOut && (
                           <button
@@ -346,9 +378,19 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
                 </div>
 
                 {(authError || cloudSyncError) && (
-                  <p className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
-                    {authError || cloudSyncError}
-                  </p>
+                  <div className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-2 space-y-2">
+                    <p>{authError || cloudSyncError}</p>
+                    {suggestGoogleRedirect && !cloudUser && onSignInWithGoogleRedirect && (
+                      <button
+                        type="button"
+                        disabled={isSigningIn}
+                        onClick={onSignInWithGoogleRedirect}
+                        className="min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+                      >
+                        <span>Entrar com Google via redirecionamento</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 

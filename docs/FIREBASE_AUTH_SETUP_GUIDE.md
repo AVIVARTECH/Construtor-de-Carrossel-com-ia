@@ -10,22 +10,21 @@ Este guia documenta a configuração manual obrigatória no Firebase Console par
 
 ## 1. Habilitar Login com E-mail e Senha (Resolve `auth/operation-not-allowed`)
 
-1. Acesse [Firebase Console](https://console.firebase.google.com/) e abra o projeto **`augmented-imagery-nv0ns`**.
-2. No menu lateral esquerdo, clique em **Build → Authentication**.
-3. Caso seja o primeiro acesso, clique em **Get started (Primeiros passos)**.
-4. Abra a aba **Sign-in method (Método de login)**.
-5. Clique em **Email/Password (E-mail/senha)** (ou em **Add new provider / Adicionar novo provedor**).
-6. Ative a primeira opção (**Email/Password — Ativar**).
+1. Abra diretamente a tela de provedores do projeto **`augmented-imagery-nv0ns`** no Firebase Console:
+   - Link direto: `https://console.firebase.google.com/project/augmented-imagery-nv0ns/authentication/providers`
+2. Caso seja o primeiro acesso ao Authentication, clique em **Get started (Primeiros passos)**.
+3. Na aba **Sign-in method (Método de login)**, clique em **Email/Password (E-mail/senha)** (ou em **Add new provider / Adicionar novo provedor**).
+4. Ative a primeira opção (**Email/Password — Ativar**).
    - *Opcional:* Deixe *Email link (passwordless sign-in)* desativado, pois a aplicação utiliza cadastro/login com e-mail e senha + verificação de e-mail.
-7. Clique em **Save (Salvar)**.
+5. Clique em **Save (Salvar)**.
 
 ---
 
 ## 2. Verificar e Habilitar Login com Google
 
-1. Ainda em **Authentication → Sign-in method**, clique em **Google**.
+1. Ainda em `https://console.firebase.google.com/project/augmented-imagery-nv0ns/authentication/providers`, clique em **Google**.
 2. Confirme que a chave **Enable (Ativar)** está ligada.
-3. Defina o **Project support email (E-mail de suporte do projeto)** com um e-mail administrativo válido.
+3. Defina o **Project support email (E-mail de suporte do projeto)** com um e-mail administrativo válido (`anastaciolobatopro@gmail.com`).
 4. Confira o nome público do projeto exibido na tela de consentimento (ex.: *Carrossel AI Studio Pro*).
 5. Clique em **Save (Salvar)**.
 
@@ -33,8 +32,9 @@ Este guia documenta a configuração manual obrigatória no Firebase Console par
 
 ## 3. Configurar Domínios Autorizados (Resolve `auth/unauthorized-domain`)
 
-1. No Firebase Console, acesse **Authentication → Settings (Configurações) → Authorized domains (Domínios autorizados)**.
-2. Confirme que todos os domínios abaixo estão listados (adicione os que faltarem clicando em **Add domain**):
+1. Abra diretamente as configurações de autenticação do projeto **`augmented-imagery-nv0ns`**:
+   - Link direto: `https://console.firebase.google.com/project/augmented-imagery-nv0ns/authentication/settings`
+2. Clique em **Authorized domains (Domínios autorizados)** e confirme que todos os domínios abaixo estão listados (adicione os que faltarem clicando em **Add domain**):
    - `augmented-imagery-nv0ns.firebaseapp.com`
    - `ais-dev-rbadjrli33o54fodw224c7-287070935420.us-west2.run.app` *(ambiente Dev AI Studio)*
    - `ais-pre-rbadjrli33o54fodw224c7-287070935420.us-west2.run.app` *(ambiente Prévia/Compartilhamento AI Studio)*

@@ -20,6 +20,8 @@ import {
   assessSlideMarketing40Urgency,
   computeWordDiffSegments,
   buildAuditBeforeAfterComparison,
+  buildRoleAwareSlideImpactCriteria,
+  mergeBestPolishedSlides,
   type CarouselDecisionReport,
   type SlideDecisionScore,
 } from './decisionLogic.ts';
@@ -916,6 +918,137 @@ test('computeWordDiffSegments and buildAuditBeforeAfterComparison produce accura
   assert.equal(comparison.slideDiffs[0].afterKicker, 'MÉTODO 90S');
   assert.equal(comparison.slideDiffs[0].beforeDiagnosis, 'Falta número concreto na promessa.');
   assert.equal(comparison.slideDiffs[0].afterDiagnosis, 'Excelente especificidade e clareza mobile.');
+});
+
+test('buildRoleAwareSlideImpactCriteria returns 5 ordered role-specific criteria for cover, middle, and closing slides', () => {
+  const coverCriteria = buildRoleAwareSlideImpactCriteria(1, 6);
+  const middleCriteria = buildRoleAwareSlideImpactCriteria(3, 6);
+  const closingCriteria = buildRoleAwareSlideImpactCriteria(6, 6);
+
+  assert.equal(coverCriteria.length, 5);
+  assert.equal(middleCriteria.length, 5);
+  assert.equal(closingCriteria.length, 5);
+
+  assert.ok(coverCriteria.every((c) => c.includes('Slide 1 (capa)')));
+  assert.ok(middleCriteria.every((c) => c.includes('Slide 3') && !c.includes('(capa)') && !c.includes('(fechamento)')));
+  assert.ok(closingCriteria.every((c) => c.includes('Slide 6 (fechamento)')));
+
+  // Linear 5-level mapping (0..4) matches 0–100% cleanly without 4-level compression
+  assert.equal(normalizeRubricScore(2.0, 5), 50);
+  assert.equal(normalizeRubricScore(3.2, 5), 80);
+  assert.equal(normalizeRubricScore(3.6, 5), 90);
+  assert.equal(normalizeRubricScore(4.0, 5), 100);
+});
+
+test('mergeBestPolishedSlides strictly locks non-targeted slides, keeps improvements, reverts regressions, and allows safe Deadly Sin clearance', () => {
+  const baseSlides: SlideItem[] = [
+    {
+      id: 's1',
+      slideNumber: 1,
+      kicker: 'CAPA',
+      headline: 'Capa Original Forte',
+      body: 'Corpo original 1',
+      visualPrompt: '',
+      designTip: '',
+    },
+    {
+      id: 's2',
+      slideNumber: 2,
+      kicker: 'PASSO 1',
+      headline: 'Slide 2 Fraco Original',
+      body: 'Corpo original 2',
+      visualPrompt: '',
+      designTip: '',
+    },
+    {
+      id: 's3',
+      slideNumber: 3,
+      kicker: 'PASSO 2',
+      headline: 'Slide 3 Que Vai Regredir',
+      body: 'Corpo original 3',
+      visualPrompt: '',
+      designTip: '',
+    },
+    {
+      id: 's4',
+      slideNumber: 4,
+      kicker: 'CTA',
+      headline: 'Slide 4 Com Pecado Mortal',
+      body: 'Aproveite nossa solução inovadora',
+      visualPrompt: '',
+      designTip: '',
+    },
+  ];
+
+  const candidateSlides: SlideItem[] = [
+    { ...baseSlides[0], headline: 'Tentativa Indevida de Alterar Capa Travada' },
+    { ...baseSlides[1], headline: 'Slide 2 Polido com Mecanismo Concreto' },
+    { ...baseSlides[2], headline: 'Slide 3 Reescrito Pior' },
+    { ...baseSlides[3], headline: 'Slide 4 Limpo Sem Clichê' },
+  ];
+
+  const makeScore = (
+    slideId: string,
+    slideNumber: number,
+    impactPercent: number,
+    deadlySins?: string[]
+  ): SlideDecisionScore => ({
+    slideId,
+    slideNumber,
+    headline: `H${slideNumber}`,
+    impactScore: Number(((impactPercent / 100) * 4).toFixed(2)),
+    maxImpactScore: 4,
+    impactPercent,
+    impactLabel: impactPercent >= 80 ? 'Forte' : 'Regular',
+    impactConfidence: 0.85,
+    roleKey: 'insight_valor',
+    roleLabel: 'Insight / Valor',
+    roleConfidence: 0.85,
+    deadlySins,
+  });
+
+  const baseReport: CarouselDecisionReport = {
+    evaluatedAt: new Date().toISOString(),
+    overallScorePercent: 78,
+    checks: [],
+    categories: [],
+    rubrics: [],
+    slideScores: [
+      makeScore('s1', 1, 90),
+      makeScore('s2', 2, 68),
+      makeScore('s3', 3, 76),
+      makeScore('s4', 4, 82, ['Clichê / lugar-comum']),
+    ],
+    voiceSummary: '',
+    usedVisualImage: false,
+  };
+
+  const candidateReport: CarouselDecisionReport = {
+    ...baseReport,
+    overallScorePercent: 84,
+    slideScores: [
+      makeScore('s1', 1, 95),
+      makeScore('s2', 2, 88),
+      makeScore('s3', 3, 70),
+      makeScore('s4', 4, 80, []),
+    ],
+  };
+
+  const result = mergeBestPolishedSlides({
+    baseSlides,
+    candidateSlides,
+    baseReport,
+    candidateReport,
+    targetSlideIds: new Set(['s2', 's3', 's4']),
+  });
+
+  assert.equal(result.mergedSlides[0].headline, 'Capa Original Forte', 'Non-targeted slide must remain strictly locked');
+  assert.equal(result.mergedSlides[1].headline, 'Slide 2 Polido com Mecanismo Concreto', 'Improved slide must be kept');
+  assert.equal(result.mergedSlides[2].headline, 'Slide 3 Que Vai Regredir', 'Regressed slide must be reverted');
+  assert.equal(result.mergedSlides[3].headline, 'Slide 4 Limpo Sem Clichê', 'Slide clearing Deadly Sins with <=3% delta must be kept');
+
+  assert.deepEqual(result.keptCandidateIds, ['s2', 's4']);
+  assert.deepEqual(result.revertedSlideIds, ['s3']);
 });
 
 

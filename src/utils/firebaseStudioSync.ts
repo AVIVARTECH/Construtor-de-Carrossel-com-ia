@@ -69,6 +69,100 @@ function clampString(value: unknown, maxLength: number, fallback = ''): string {
   return str.slice(0, maxLength);
 }
 
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{3,8}$/;
+
+export function sanitizeHexColor(value: unknown, fallback: string): string {
+  const cleaned = typeof value === 'string' ? value.trim() : '';
+  return HEX_COLOR_PATTERN.test(cleaned) ? cleaned : fallback;
+}
+
+export function sanitizeOptionalHttpsUrl(value: unknown, maxLength: number): string {
+  const cleaned = typeof value === 'string' ? value.trim() : '';
+  if (!cleaned || !cleaned.startsWith('https://')) {
+    return '';
+  }
+  return cleaned.slice(0, maxLength);
+}
+
+function finiteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeCloudTypography(input?: Partial<TypographySettings> | null) {
+  const raw = input || {};
+  const textAlign =
+    raw.textAlign === 'center' || raw.textAlign === 'right' || raw.textAlign === 'left'
+      ? raw.textAlign
+      : DEFAULT_TYPOGRAPHY_SETTINGS.textAlign;
+
+  return stripUndefinedDeep({
+    headingFont:
+      clampString(
+        raw.headingFont,
+        FIREBASE_SCHEMA_LIMITS.fontMaxLength,
+        DEFAULT_TYPOGRAPHY_SETTINGS.headingFont
+      ) || DEFAULT_TYPOGRAPHY_SETTINGS.headingFont,
+    bodyFont:
+      clampString(
+        raw.bodyFont,
+        FIREBASE_SCHEMA_LIMITS.fontMaxLength,
+        DEFAULT_TYPOGRAPHY_SETTINGS.bodyFont
+      ) || DEFAULT_TYPOGRAPHY_SETTINGS.bodyFont,
+    headingWeight: finiteNumber(raw.headingWeight, DEFAULT_TYPOGRAPHY_SETTINGS.headingWeight),
+    bodyWeight: finiteNumber(raw.bodyWeight, DEFAULT_TYPOGRAPHY_SETTINGS.bodyWeight),
+    headingSizeScale: finiteNumber(
+      raw.headingSizeScale,
+      DEFAULT_TYPOGRAPHY_SETTINGS.headingSizeScale
+    ),
+    bodySizeScale: finiteNumber(raw.bodySizeScale, DEFAULT_TYPOGRAPHY_SETTINGS.bodySizeScale),
+    lineHeightScale: finiteNumber(raw.lineHeightScale, DEFAULT_TYPOGRAPHY_SETTINGS.lineHeightScale),
+    letterSpacingPx: finiteNumber(raw.letterSpacingPx, DEFAULT_TYPOGRAPHY_SETTINGS.letterSpacingPx),
+    textAlign,
+    headingUppercase: Boolean(raw.headingUppercase ?? DEFAULT_TYPOGRAPHY_SETTINGS.headingUppercase),
+    textShadowStrength: finiteNumber(
+      raw.textShadowStrength,
+      DEFAULT_TYPOGRAPHY_SETTINGS.textShadowStrength
+    ),
+    useCustomTextColors: Boolean(
+      raw.useCustomTextColors ?? DEFAULT_TYPOGRAPHY_SETTINGS.useCustomTextColors
+    ),
+    useCustomBodyColor: Boolean(
+      raw.useCustomBodyColor ?? DEFAULT_TYPOGRAPHY_SETTINGS.useCustomBodyColor ?? false
+    ),
+    headingColor: sanitizeHexColor(raw.headingColor, DEFAULT_TYPOGRAPHY_SETTINGS.headingColor),
+    bodyColor: sanitizeHexColor(raw.bodyColor, DEFAULT_TYPOGRAPHY_SETTINGS.bodyColor),
+    accentColor: sanitizeHexColor(raw.accentColor, DEFAULT_TYPOGRAPHY_SETTINGS.accentColor),
+    bodyEmphasisStyle: clampString(
+      raw.bodyEmphasisStyle,
+      40,
+      DEFAULT_TYPOGRAPHY_SETTINGS.bodyEmphasisStyle || 'accent_bar'
+    ),
+    bodyHighlightColor: sanitizeHexColor(
+      raw.bodyHighlightColor,
+      DEFAULT_TYPOGRAPHY_SETTINGS.bodyHighlightColor || '#FDE68A'
+    ),
+    tonality: {
+      hueShift: finiteNumber(
+        raw.tonality?.hueShift,
+        DEFAULT_TYPOGRAPHY_SETTINGS.tonality.hueShift
+      ),
+      saturation: finiteNumber(
+        raw.tonality?.saturation,
+        DEFAULT_TYPOGRAPHY_SETTINGS.tonality.saturation
+      ),
+      lightness: finiteNumber(
+        raw.tonality?.lightness,
+        DEFAULT_TYPOGRAPHY_SETTINGS.tonality.lightness
+      ),
+      warmth: finiteNumber(raw.tonality?.warmth, DEFAULT_TYPOGRAPHY_SETTINGS.tonality.warmth),
+      scrimOpacity: finiteNumber(
+        raw.tonality?.scrimOpacity,
+        DEFAULT_TYPOGRAPHY_SETTINGS.tonality.scrimOpacity
+      ),
+    },
+  });
+}
+
 /**
  * Recursively strips `undefined` values so Firestore native Maps/Lists never reject a payload.
  */
@@ -118,15 +212,18 @@ export function buildCloudProjectData(ownerId: string, project: SavedCarouselPro
     );
 
   const safeBriefing = stripUndefinedDeep({
-    ...DEFAULT_BRIEFING,
-    ...(project.briefing || {}),
     theme: clampString(project.briefing?.theme, FIREBASE_SCHEMA_LIMITS.themeMaxLength, ''),
-    platform: clampString(
-      project.briefing?.platform,
-      FIREBASE_SCHEMA_LIMITS.platformMaxLength,
-      DEFAULT_BRIEFING.platform
-    ),
+    platform:
+      clampString(
+        project.briefing?.platform,
+        FIREBASE_SCHEMA_LIMITS.platformMaxLength,
+        DEFAULT_BRIEFING.platform
+      ) || DEFAULT_BRIEFING.platform,
     objective: clampString(project.briefing?.objective, 300, DEFAULT_BRIEFING.objective),
+    slideCount: Math.max(
+      FIREBASE_SCHEMA_LIMITS.minSlides,
+      Math.min(FIREBASE_SCHEMA_LIMITS.maxSlides, Math.round(boundedSlides.length))
+    ),
     tone: clampString(project.briefing?.tone, 200, DEFAULT_BRIEFING.tone),
     targetAudience: clampString(
       project.briefing?.targetAudience,
@@ -139,12 +236,43 @@ export function buildCloudProjectData(ownerId: string, project: SavedCarouselPro
       FIREBASE_SCHEMA_LIMITS.profileHandleMaxLength,
       DEFAULT_BRIEFING.profileHandle
     ),
-    slideCount: Math.max(
-      FIREBASE_SCHEMA_LIMITS.minSlides,
-      Math.min(FIREBASE_SCHEMA_LIMITS.maxSlides, Math.round(boundedSlides.length))
+    imageFormat:
+      clampString(project.briefing?.imageFormat, 60, DEFAULT_BRIEFING.imageFormat) ||
+      DEFAULT_BRIEFING.imageFormat,
+    visualStyle:
+      clampString(
+        project.briefing?.visualStyle,
+        FIREBASE_SCHEMA_LIMITS.visualStyleMaxLength,
+        DEFAULT_BRIEFING.visualStyle
+      ) || DEFAULT_BRIEFING.visualStyle,
+    overlayTextOnImage: Boolean(
+      project.briefing?.overlayTextOnImage ?? DEFAULT_BRIEFING.overlayTextOnImage
     ),
+    scriptModel:
+      clampString(project.briefing?.scriptModel, 80, DEFAULT_BRIEFING.scriptModel) ||
+      DEFAULT_BRIEFING.scriptModel,
+    paletteId:
+      clampString(
+        project.briefing?.paletteId,
+        FIREBASE_SCHEMA_LIMITS.paletteIdMaxLength,
+        DEFAULT_BRIEFING.paletteId
+      ) || DEFAULT_BRIEFING.paletteId,
+    customColors: {
+      bg: sanitizeHexColor(project.briefing?.customColors?.bg, DEFAULT_BRIEFING.customColors.bg),
+      text: sanitizeHexColor(
+        project.briefing?.customColors?.text,
+        DEFAULT_BRIEFING.customColors.text
+      ),
+      accent: sanitizeHexColor(
+        project.briefing?.customColors?.accent,
+        DEFAULT_BRIEFING.customColors.accent
+      ),
+    },
     // Strip heavy base64 background photo before saving to Firestore
     globalBackgroundImageDataUrl: null,
+    globalBackgroundImageName: project.briefing?.globalBackgroundImageName
+      ? clampString(project.briefing.globalBackgroundImageName, 160, '')
+      : null,
   });
 
   const safeHashtags = Array.isArray(project.carouselResult?.hashtags)
@@ -171,24 +299,7 @@ export function buildCloudProjectData(ownerId: string, project: SavedCarouselPro
     slides: boundedSlides,
   });
 
-  const safeTypography = stripUndefinedDeep({
-    ...DEFAULT_TYPOGRAPHY_SETTINGS,
-    ...(project.typography || {}),
-    headingFont: clampString(
-      project.typography?.headingFont,
-      FIREBASE_SCHEMA_LIMITS.fontMaxLength,
-      DEFAULT_TYPOGRAPHY_SETTINGS.headingFont
-    ),
-    bodyFont: clampString(
-      project.typography?.bodyFont,
-      FIREBASE_SCHEMA_LIMITS.fontMaxLength,
-      DEFAULT_TYPOGRAPHY_SETTINGS.bodyFont
-    ),
-    tonality: {
-      ...DEFAULT_TYPOGRAPHY_SETTINGS.tonality,
-      ...(project.typography?.tonality || {}),
-    },
-  });
+  const safeTypography = sanitizeCloudTypography(project.typography);
 
   const safeName =
     clampString(project.name, FIREBASE_SCHEMA_LIMITS.projectNameMaxLength) ||
@@ -239,51 +350,24 @@ export function buildCloudBrandKitData(ownerId: string, kit: BrandKitPreset) {
       FIREBASE_SCHEMA_LIMITS.profileHandleMaxLength,
       '@maestrosdaia'
     ),
-    visualStyle: clampString(
-      kit.visualStyle,
-      FIREBASE_SCHEMA_LIMITS.visualStyleMaxLength,
-      DEFAULT_BRIEFING.visualStyle
-    ),
-    paletteId: clampString(
-      kit.paletteId,
-      FIREBASE_SCHEMA_LIMITS.paletteIdMaxLength,
-      DEFAULT_BRIEFING.paletteId
-    ),
+    visualStyle:
+      clampString(
+        kit.visualStyle,
+        FIREBASE_SCHEMA_LIMITS.visualStyleMaxLength,
+        DEFAULT_BRIEFING.visualStyle
+      ) || DEFAULT_BRIEFING.visualStyle,
+    paletteId:
+      clampString(
+        kit.paletteId,
+        FIREBASE_SCHEMA_LIMITS.paletteIdMaxLength,
+        DEFAULT_BRIEFING.paletteId
+      ) || DEFAULT_BRIEFING.paletteId,
     customColors: {
-      bg: clampString(
-        kit.customColors?.bg,
-        FIREBASE_SCHEMA_LIMITS.colorHexMaxLength,
-        DEFAULT_BRIEFING.customColors.bg
-      ),
-      text: clampString(
-        kit.customColors?.text,
-        FIREBASE_SCHEMA_LIMITS.colorHexMaxLength,
-        DEFAULT_BRIEFING.customColors.text
-      ),
-      accent: clampString(
-        kit.customColors?.accent,
-        FIREBASE_SCHEMA_LIMITS.colorHexMaxLength,
-        DEFAULT_BRIEFING.customColors.accent
-      ),
+      bg: sanitizeHexColor(kit.customColors?.bg, DEFAULT_BRIEFING.customColors.bg),
+      text: sanitizeHexColor(kit.customColors?.text, DEFAULT_BRIEFING.customColors.text),
+      accent: sanitizeHexColor(kit.customColors?.accent, DEFAULT_BRIEFING.customColors.accent),
     },
-    typography: stripUndefinedDeep({
-      ...DEFAULT_TYPOGRAPHY_SETTINGS,
-      ...(kit.typography || {}),
-      headingFont: clampString(
-        kit.typography?.headingFont,
-        FIREBASE_SCHEMA_LIMITS.fontMaxLength,
-        DEFAULT_TYPOGRAPHY_SETTINGS.headingFont
-      ),
-      bodyFont: clampString(
-        kit.typography?.bodyFont,
-        FIREBASE_SCHEMA_LIMITS.fontMaxLength,
-        DEFAULT_TYPOGRAPHY_SETTINGS.bodyFont
-      ),
-      tonality: {
-        ...DEFAULT_TYPOGRAPHY_SETTINGS.tonality,
-        ...(kit.typography?.tonality || {}),
-      },
-    }),
+    typography: sanitizeCloudTypography(kit.typography),
     defaultPlacement: kit.defaultPlacement ? stripUndefinedDeep(kit.defaultPlacement) : null,
   };
 }
@@ -376,7 +460,10 @@ export async function ensureUserProfile(user: User): Promise<void> {
     clampString(user.displayName, FIREBASE_SCHEMA_LIMITS.displayNameMaxLength) ||
     clampString(user.email?.split('@')[0], FIREBASE_SCHEMA_LIMITS.displayNameMaxLength) ||
     'Criador Carrossel IA';
-  const photoUrl = clampString(user.photoURL, FIREBASE_SCHEMA_LIMITS.photoUrlMaxLength, '');
+  const photoUrl = sanitizeOptionalHttpsUrl(
+    user.photoURL,
+    FIREBASE_SCHEMA_LIMITS.photoUrlMaxLength
+  );
 
   let existsSnap = false;
   try {
@@ -635,33 +722,43 @@ export async function purgeAllUserCloudData(uid: string): Promise<{
   let deletedProjects = 0;
   let deletedBrandKits = 0;
 
+  const MAX_PURGE_PAGES = 10;
+
   try {
-    const projectsSnap = await getDocs(
-      query(
-        collection(db, 'users', safeUid, 'projects'),
-        where('ownerId', '==', safeUid),
-        limit(FIREBASE_SCHEMA_LIMITS.queryLimit)
-      )
-    );
-    for (const d of projectsSnap.docs) {
-      await deleteDoc(d.ref);
-      deletedProjects += 1;
+    for (let page = 0; page < MAX_PURGE_PAGES; page++) {
+      const projectsSnap = await getDocs(
+        query(
+          collection(db, 'users', safeUid, 'projects'),
+          where('ownerId', '==', safeUid),
+          limit(FIREBASE_SCHEMA_LIMITS.queryLimit)
+        )
+      );
+      if (projectsSnap.empty) break;
+      for (const d of projectsSnap.docs) {
+        await deleteDoc(d.ref);
+        deletedProjects += 1;
+      }
+      if (projectsSnap.size < FIREBASE_SCHEMA_LIMITS.queryLimit) break;
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}/projects`);
   }
 
   try {
-    const kitsSnap = await getDocs(
-      query(
-        collection(db, 'users', safeUid, 'brandKits'),
-        where('ownerId', '==', safeUid),
-        limit(FIREBASE_SCHEMA_LIMITS.queryLimit)
-      )
-    );
-    for (const d of kitsSnap.docs) {
-      await deleteDoc(d.ref);
-      deletedBrandKits += 1;
+    for (let page = 0; page < MAX_PURGE_PAGES; page++) {
+      const kitsSnap = await getDocs(
+        query(
+          collection(db, 'users', safeUid, 'brandKits'),
+          where('ownerId', '==', safeUid),
+          limit(FIREBASE_SCHEMA_LIMITS.queryLimit)
+        )
+      );
+      if (kitsSnap.empty) break;
+      for (const d of kitsSnap.docs) {
+        await deleteDoc(d.ref);
+        deletedBrandKits += 1;
+      }
+      if (kitsSnap.size < FIREBASE_SCHEMA_LIMITS.queryLimit) break;
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `users/${safeUid}/brandKits`);

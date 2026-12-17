@@ -242,6 +242,12 @@ test('HTTP Integration: Auth, RBAC, Cloudflare Edge Token, Rate Limiting, Usage 
   );
 
   app.post(
+    '/api/account/verified-only-test',
+    requireAuthenticatedUser({ requireEmailVerified: true }),
+    (_req, res) => res.json({ verifiedOnly: true })
+  );
+
+  app.post(
     '/api/ai/strict-test',
     createAiAccessPolicyMiddleware(true),
     strictRateLimiter,
@@ -308,6 +314,25 @@ test('HTTP Integration: Auth, RBAC, Cloudflare Edge Token, Rate Limiting, Usage 
     });
     assert.equal(forbiddenRes.status, 403);
     assert.equal(forbiddenRes.json?.code, 'FORBIDDEN_PERMISSION');
+
+    // 6b. Unverified email user blocked by requireEmailVerified guard -> 403; verified user -> 200
+    const unverifiedOnlyRes = await httpRequest(port, 'POST', '/api/account/verified-only-test', {
+      headers: {
+        'X-Backend-Edge-Token': 'super-secret-edge-token',
+        Authorization: `Bearer ${unverifiedToken}`,
+      },
+    });
+    assert.equal(unverifiedOnlyRes.status, 403);
+    assert.equal(unverifiedOnlyRes.json?.code, 'EMAIL_VERIFICATION_REQUIRED');
+
+    const verifiedOnlyRes = await httpRequest(port, 'POST', '/api/account/verified-only-test', {
+      headers: {
+        'X-Backend-Edge-Token': 'super-secret-edge-token',
+        Authorization: `Bearer ${validToken}`,
+      },
+    });
+    assert.equal(verifiedOnlyRes.status, 200);
+    assert.equal(verifiedOnlyRes.json?.verifiedOnly, true);
 
     // 7. Strict AI endpoint: 2 requests succeed, 3rd hits sliding-window 429 rate limit
     const aiHeaders = {

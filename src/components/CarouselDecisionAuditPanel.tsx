@@ -842,7 +842,7 @@ export const CarouselDecisionAuditPanel: React.FC<CarouselDecisionAuditPanelProp
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Apenas slides com atenção urgente nas rubricas de Marketing 4.0 (nota &lt; {GOLDEN_RULE_MIN_SLIDE_PERCENT}%, pecado mortal ou rubrica crítica) recebem destaque visual prioritário; os demais permanecem discretos.
+                  Apenas slides com atenção urgente nas rubricas de Marketing 4.0 (nota &lt; {(GOLDEN_RULE_MIN_SLIDE_PERCENT / 10).toFixed(1)}/10 · {GOLDEN_RULE_MIN_SLIDE_PERCENT}%, pecado mortal ou rubrica crítica) recebem destaque prioritário. Avaliação calibrada instantânea (zero tokens de saída); o polimento cirúrgico protege slides ≥ {(GOLDEN_RULE_MIN_SLIDE_PERCENT / 10).toFixed(1)}/10 e eleva apenas os slides abaixo do piso.
                 </p>
               </div>
 
@@ -862,8 +862,8 @@ export const CarouselDecisionAuditPanel: React.FC<CarouselDecisionAuditPanelProp
                     />
                     <span>
                       {isBatchPolishingWeakSlides
-                        ? `Polindo ${weakSlidesCount} slide${weakSlidesCount > 1 ? 's' : ''} (<80%)...`
-                        : `Polir em Lote (${weakSlidesCount} abaixo de ${GOLDEN_RULE_MIN_SLIDE_PERCENT}%)`}
+                        ? `Polindo ${weakSlidesCount} slide${weakSlidesCount > 1 ? 's' : ''} (<8,0/10)...`
+                        : `Polir em Lote (${weakSlidesCount} abaixo de ${(GOLDEN_RULE_MIN_SLIDE_PERCENT / 10).toFixed(1)}/10)`}
                     </span>
                   </button>
                 )}
@@ -1057,12 +1057,13 @@ export const CarouselDecisionAuditPanel: React.FC<CarouselDecisionAuditPanelProp
                     </div>
 
                     <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 shrink-0">
-                      <div className="w-28 space-y-1">
+                      <div
+                        className="w-32 space-y-1"
+                        title={`Escala calibrada da rubrica: ${item.impactScore.toFixed(2)}/${item.maxImpactScore.toFixed(2)}`}
+                      >
                         <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-                          <span className={isUrgent ? 'text-slate-200' : 'text-slate-400'}>
-                            {item.impactScore.toFixed(2)}/{item.maxImpactScore.toFixed(2)}
-                          </span>
                           <span
+                            data-testid={`audit-slide-score10-${item.slideNumber}`}
                             className={`font-semibold ${
                               !isUrgent
                                 ? 'text-emerald-400'
@@ -1071,6 +1072,9 @@ export const CarouselDecisionAuditPanel: React.FC<CarouselDecisionAuditPanelProp
                                   : 'text-amber-400'
                             }`}
                           >
+                            {(item.impactPercent / 10).toFixed(1)}/10
+                          </span>
+                          <span className={isUrgent ? 'text-slate-300' : 'text-slate-400'}>
                             {item.impactPercent}%
                           </span>
                         </div>

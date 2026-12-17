@@ -952,7 +952,7 @@ export function getContextualFieldCopilotGuide(
 function buildCleanCtaHeadline(cta: string, theme: string): string {
   const lower = cta.toLowerCase();
   if (theme.trim() === DEFAULT_BRIEFING.theme) {
-    return 'Recupere 10h Semanais Começando Hoje';
+    return 'Recupere 14h Semanais Começando Hoje';
   }
   if (lower.includes('coment')) return 'Destrave Seu Guia Prático Agora';
   if (lower.includes('link') || lower.includes('bio')) return 'Comece a Aplicar em 5 Minutos';
@@ -969,7 +969,7 @@ function buildCleanCtaHeadline(cta: string, theme: string): string {
 function buildCompactHookHeadline(theme: string): string {
   const cleaned = theme.trim();
   if (cleaned === DEFAULT_BRIEFING.theme) {
-    return 'Você Perde 10h/Semana Sem Estes 5 Sistemas de IA';
+    return 'Você Perde 14h/Semana Sem Estes 5 Sistemas de IA';
   }
   const words = cleaned.split(/\s+/).filter(Boolean);
   if (words.length <= 9) return cleaned;
@@ -1043,7 +1043,7 @@ export function buildDeterministicCarousel(briefing: CarouselBriefing): Generate
     {
       kicker: '03 · PROVA NA PRÁTICA',
       headline: 'O Antes e Depois Que Gera Confiança',
-      body: `Mostre 1 exemplo concreto da rotina de ${audienceShort}. Clareza prática convence 3x mais que teoria.`,
+      body: `Mostre 1 exemplo concreto da rotina de ${audienceShort}. Clareza prática convence muito mais que teoria abstrata.`,
     },
     {
       kicker: '04 · RITMO DE 10 MIN',
@@ -1069,7 +1069,7 @@ export function buildDeterministicCarousel(briefing: CarouselBriefing): Generate
           ? 'Você Perde 14h/Semana Sem Estes 5 Sistemas de IA'
           : buildCompactHookHeadline(cleanTheme),
         body: isDefaultTheme
-          ? 'Enquanto você faz tudo no braço, seus concorrentes automatizam 80% da rotina. Deslize e copie os 5.'
+          ? 'Enquanto você faz tudo no braço, seus concorrentes automatizam a rotina repetitiva. Deslize e copie os 5.'
           : `Pare de perder tempo no improviso: veja o método prático de ${cleanTheme.toLowerCase()} para ${audienceShort}.`,
         visualPrompt: `Capa editorial de altíssimo impacto visual sobre "${cleanTheme}", composição limpa com área de respiro para tipografia e iluminação cinematográfica, formato ${formatSpec.ratioLabel}.`,
         designTip: 'Capa magnética: dor mensurável + número concreto + promessa rápida garantem deslize imediato.',

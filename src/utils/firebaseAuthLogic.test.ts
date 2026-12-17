@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   NEUTRAL_PASSWORD_RESET_NOTICE,
+  buildFirebaseConsoleAuthUrls,
   configureAuthPersistenceWithFallback,
+  createAuthOperationGuard,
   executeDeleteAccountFlow,
   executeGooglePopupSignInFlow,
   executeGoogleRedirectSignInFlow,
@@ -15,6 +17,7 @@ import {
   mapFirebaseAuthErrorDetailed,
   normalizeDisplayName,
   normalizeEmail,
+  resolveAuthBearerToken,
   validateSignInInputs,
   validateSignUpInputs,
   type MinimalAuthUser,
@@ -607,3 +610,87 @@ test('Input normalizers and validators sanitize edge cases consistently', () => 
   assert.equal(validateSignInInputs('ok@site.com', '').valid, false);
   assert.equal(validateSignInInputs('ok@site.com', 'secret').valid, true);
 });
+
+test('AuthOperationGuard prevents concurrent duplicate sign-in calls and releases cleanly after completion or error', async () => {
+  const guard = createAuthOperationGuard();
+  let invocationCount = 0;
+
+  let releaseFirst!: () => void;
+  const firstPromise = guard.runExclusive(async () => {
+    invocationCount += 1;
+    await new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    return 'first-session';
+  }, null);
+
+  assert.equal(guard.isBusy(), true);
+
+  // Overlapping concurrent attempt must be ignored cleanly without invoking a second Firebase call
+  const secondResult = await guard.runExclusive(async () => {
+    invocationCount += 1;
+    return 'duplicate-session';
+  }, null);
+
+  assert.equal(secondResult, null);
+  assert.equal(invocationCount, 1);
+
+  releaseFirst();
+  assert.equal(await firstPromise, 'first-session');
+  assert.equal(guard.isBusy(), false);
+
+  // Guard must also unlock cleanly if an auth operation throws unexpectedly
+  await assert.rejects(
+    guard.runExclusive(async () => {
+      throw new Error('transient error');
+    }, null)
+  );
+  assert.equal(guard.isBusy(), false);
+});
+
+test('buildFirebaseConsoleAuthUrls validates projectId safely and rejects malformed or placeholder IDs', () => {
+  const valid = buildFirebaseConsoleAuthUrls('augmented-imagery-nv0ns');
+  assert.deepEqual(valid, {
+    providersUrl:
+      'https://console.firebase.google.com/project/augmented-imagery-nv0ns/authentication/providers',
+    authorizedDomainsUrl:
+      'https://console.firebase.google.com/project/augmented-imagery-nv0ns/authentication/settings',
+  });
+
+  assert.equal(buildFirebaseConsoleAuthUrls('remixed-project-id'), null);
+  assert.equal(buildFirebaseConsoleAuthUrls(''), null);
+  assert.equal(buildFirebaseConsoleAuthUrls('bad/../../inject'), null);
+  assert.equal(buildFirebaseConsoleAuthUrls('javascript:alert(1)'), null);
+});
+
+test('resolveAuthBearerToken awaits authStateReady before reading currentUser ID token', async () => {
+  const order: string[] = [];
+  const authMock: {
+    currentUser: { getIdToken: (forceRefresh?: boolean) => Promise<string> } | null;
+    authStateReady: () => Promise<void>;
+  } = {
+    currentUser: null,
+    authStateReady: async () => {
+      order.push('authStateReady');
+      await new Promise((r) => setTimeout(r, 10));
+      authMock.currentUser = {
+        getIdToken: async (force?: boolean) => {
+          order.push(`getIdToken:${Boolean(force)}`);
+          return 'restored-jwt-token';
+        },
+      };
+    },
+  };
+
+  const token = await resolveAuthBearerToken(authMock, false);
+  assert.equal(token, 'restored-jwt-token');
+  assert.deepEqual(order, ['authStateReady', 'getIdToken:false']);
+
+  const emptyToken = await resolveAuthBearerToken({
+    currentUser: null,
+    authStateReady: async () => {},
+  });
+  assert.equal(emptyToken, null);
+});
+
+

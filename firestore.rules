@@ -28,6 +28,14 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHexColor(c) {
+      return c is string && c.size() >= 4 && c.size() <= 9 && c.matches('^#[0-9a-fA-F]{3,8}$');
+    }
+
+    function isValidOptionalHttpsUrl(url, maxLen) {
+      return url is string && url.size() <= maxLen && (url == '' || url.matches('^https://.*'));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -48,27 +56,89 @@ service cloud.firestore {
         && data.uid == userId
         && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
-        && data.photoUrl is string && data.photoUrl.size() <= 500
+        && isValidOptionalHttpsUrl(data.photoUrl, 500)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function isValidCustomColorsMap(colors) {
+      return colors is map
+        && colors.keys().hasAll(['bg', 'text', 'accent'])
+        && colors.keys().hasOnly(['bg', 'text', 'accent'])
+        && isValidHexColor(colors.bg)
+        && isValidHexColor(colors.text)
+        && isValidHexColor(colors.accent);
+    }
+
     function isValidTypographyMap(typo) {
       return typo is map
+        && typo.keys().hasAll(['headingFont', 'bodyFont'])
+        && typo.keys().hasOnly([
+          'headingFont', 'bodyFont', 'headingWeight', 'bodyWeight',
+          'headingSizeScale', 'bodySizeScale', 'lineHeightScale', 'letterSpacingPx',
+          'textAlign', 'headingUppercase', 'textShadowStrength',
+          'useCustomTextColors', 'useCustomBodyColor',
+          'headingColor', 'bodyColor', 'accentColor',
+          'bodyEmphasisStyle', 'bodyHighlightColor', 'tonality'
+        ])
         && typo.headingFont is string && typo.headingFont.size() >= 1 && typo.headingFont.size() <= 120
-        && typo.bodyFont is string && typo.bodyFont.size() >= 1 && typo.bodyFont.size() <= 120;
+        && typo.bodyFont is string && typo.bodyFont.size() >= 1 && typo.bodyFont.size() <= 120
+        && (!('headingWeight' in typo) || typo.headingWeight is number)
+        && (!('bodyWeight' in typo) || typo.bodyWeight is number)
+        && (!('headingSizeScale' in typo) || typo.headingSizeScale is number)
+        && (!('bodySizeScale' in typo) || typo.bodySizeScale is number)
+        && (!('lineHeightScale' in typo) || typo.lineHeightScale is number)
+        && (!('letterSpacingPx' in typo) || typo.letterSpacingPx is number)
+        && (!('textAlign' in typo) || (typo.textAlign is string && typo.textAlign.size() <= 16))
+        && (!('headingUppercase' in typo) || typo.headingUppercase is bool)
+        && (!('textShadowStrength' in typo) || typo.textShadowStrength is number)
+        && (!('useCustomTextColors' in typo) || typo.useCustomTextColors is bool)
+        && (!('useCustomBodyColor' in typo) || typo.useCustomBodyColor is bool)
+        && (!('headingColor' in typo) || isValidHexColor(typo.headingColor))
+        && (!('bodyColor' in typo) || isValidHexColor(typo.bodyColor))
+        && (!('accentColor' in typo) || isValidHexColor(typo.accentColor))
+        && (!('bodyEmphasisStyle' in typo) || (typo.bodyEmphasisStyle is string && typo.bodyEmphasisStyle.size() <= 40))
+        && (!('bodyHighlightColor' in typo) || isValidHexColor(typo.bodyHighlightColor))
+        && (!('tonality' in typo) || (
+          typo.tonality is map
+          && typo.tonality.keys().hasOnly(['hueShift', 'saturation', 'lightness', 'warmth', 'scrimOpacity'])
+        ));
     }
 
     function isValidBriefingMap(b) {
       return b is map
+        && b.keys().hasAll(['theme', 'platform', 'slideCount'])
+        && b.keys().hasOnly([
+          'theme', 'platform', 'objective', 'slideCount', 'tone', 'targetAudience',
+          'cta', 'profileHandle', 'imageFormat', 'visualStyle', 'overlayTextOnImage',
+          'scriptModel', 'paletteId', 'customColors',
+          'globalBackgroundImageDataUrl', 'globalBackgroundImageName'
+        ])
         && b.theme is string && b.theme.size() <= 400
         && b.platform is string && b.platform.size() >= 1 && b.platform.size() <= 40
-        && b.slideCount is int && b.slideCount >= 2 && b.slideCount <= 12;
+        && b.slideCount is int && b.slideCount >= 2 && b.slideCount <= 12
+        && (!('objective' in b) || (b.objective is string && b.objective.size() <= 300))
+        && (!('tone' in b) || (b.tone is string && b.tone.size() <= 200))
+        && (!('targetAudience' in b) || (b.targetAudience is string && b.targetAudience.size() <= 300))
+        && (!('cta' in b) || (b.cta is string && b.cta.size() <= 250))
+        && (!('profileHandle' in b) || (b.profileHandle is string && b.profileHandle.size() <= 120))
+        && (!('imageFormat' in b) || (b.imageFormat is string && b.imageFormat.size() <= 60))
+        && (!('visualStyle' in b) || (b.visualStyle is string && b.visualStyle.size() <= 60))
+        && (!('overlayTextOnImage' in b) || b.overlayTextOnImage is bool)
+        && (!('scriptModel' in b) || (b.scriptModel is string && b.scriptModel.size() <= 80))
+        && (!('paletteId' in b) || (b.paletteId is string && b.paletteId.size() <= 60))
+        && (!('customColors' in b) || isValidCustomColorsMap(b.customColors))
+        && (!('globalBackgroundImageDataUrl' in b) || b.globalBackgroundImageDataUrl == null)
+        && (!('globalBackgroundImageName' in b) || b.globalBackgroundImageName == null || (b.globalBackgroundImageName is string && b.globalBackgroundImageName.size() <= 160));
     }
 
     function isValidSlideMap(s) {
       return s is map
-        && s.keys().size() <= 14
+        && s.keys().hasAll(['id', 'slideNumber', 'kicker', 'headline', 'body', 'visualPrompt', 'designTip'])
+        && s.keys().hasOnly([
+          'id', 'slideNumber', 'kicker', 'headline', 'body', 'visualPrompt', 'designTip',
+          'customImageDataUrl', 'customImageName', 'textPlacement', 'ctaQrCode'
+        ])
         && isValidId(s.id)
         && s.slideNumber is int && s.slideNumber >= 1 && s.slideNumber <= 12
         && s.kicker is string && s.kicker.size() <= 140
@@ -76,7 +146,10 @@ service cloud.firestore {
         && s.body is string && s.body.size() <= 800
         && s.visualPrompt is string && s.visualPrompt.size() <= 500
         && s.designTip is string && s.designTip.size() <= 350
-        && (!('customImageDataUrl' in s) || s.customImageDataUrl == null);
+        && (!('customImageDataUrl' in s) || s.customImageDataUrl == null)
+        && (!('customImageName' in s) || s.customImageName == null || (s.customImageName is string && s.customImageName.size() <= 160))
+        && (!('textPlacement' in s) || s.textPlacement == null || (s.textPlacement is map && s.textPlacement.keys().size() <= 20))
+        && (!('ctaQrCode' in s) || s.ctaQrCode == null || (s.ctaQrCode is map && s.ctaQrCode.keys().size() <= 12));
     }
 
     function isValidSlideAt(slides, idx) {
@@ -89,7 +162,11 @@ service cloud.firestore {
 
     function isValidCarouselResultMap(c) {
       return c is map
+        && c.keys().hasAll(['title', 'caption', 'slides', 'hashtags'])
+        && c.keys().hasOnly(['title', 'mentorSummary', 'voiceIntroScript', 'caption', 'hashtags', 'slides'])
         && c.title is string && c.title.size() <= 400
+        && (!('mentorSummary' in c) || (c.mentorSummary is string && c.mentorSummary.size() <= 1000))
+        && (!('voiceIntroScript' in c) || (c.voiceIntroScript is string && c.voiceIntroScript.size() <= 1000))
         && c.caption is string && c.caption.size() <= 3500
         && c.slides is list && c.slides.size() >= 2 && c.slides.size() <= 12 && c.slides[0] is map
         && isValidSlideAt(c.slides, 0) && isValidSlideAt(c.slides, 1)
@@ -143,13 +220,6 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidCustomColorsMap(colors) {
-      return colors is map
-        && colors.bg is string && colors.bg.size() >= 4 && colors.bg.size() <= 20
-        && colors.text is string && colors.text.size() >= 4 && colors.text.size() <= 20
-        && colors.accent is string && colors.accent.size() >= 4 && colors.accent.size() <= 20;
-    }
-
     function isValidBrandKit(data, userId, kitId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'name', 'createdAtIso', 'profileHandle', 'visualStyle',
@@ -200,10 +270,12 @@ service cloud.firestore {
         allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(projectId)
-          && existing().ownerId == request.auth.uid
+          && (resource == null || existing().ownerId == request.auth.uid)
           && hasParentUser(userId);
 
         allow list: if isOwner(userId)
+          && request.query.limit != null
+          && request.query.limit <= 100
           && existing().ownerId == request.auth.uid
           && hasParentUser(userId);
 
@@ -242,10 +314,12 @@ service cloud.firestore {
         allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(kitId)
-          && existing().ownerId == request.auth.uid
+          && (resource == null || existing().ownerId == request.auth.uid)
           && hasParentUser(userId);
 
         allow list: if isOwner(userId)
+          && request.query.limit != null
+          && request.query.limit <= 100
           && existing().ownerId == request.auth.uid
           && hasParentUser(userId);
 

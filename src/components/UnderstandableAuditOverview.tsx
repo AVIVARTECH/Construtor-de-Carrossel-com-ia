@@ -50,6 +50,11 @@ export const UnderstandableAuditOverview: React.FC<UnderstandableAuditOverviewPr
     Record<string, Partial<Pick<FactualClaimRecord, 'source' | 'date' | 'status'>>>
   >({});
 
+  const claimRegistry = useMemo(() => {
+    if (!slides || slides.length === 0) return null;
+    return extractFactualClaims(slides, caption, claimOverrides);
+  }, [slides, caption, claimOverrides]);
+
   const assessment = useMemo(() => {
     if (!briefing || !slides || slides.length === 0) return null;
     return evaluateUniversalInvariants({
@@ -57,14 +62,10 @@ export const UnderstandableAuditOverview: React.FC<UnderstandableAuditOverviewPr
       slides,
       caption,
       modelReport: report,
+      resolvedClaims: claimRegistry?.claims ?? [],
       canUndo: canRollback,
     });
-  }, [briefing, slides, caption, report, canRollback]);
-
-  const claimRegistry = useMemo(() => {
-    if (!slides || slides.length === 0) return null;
-    return extractFactualClaims(slides, caption, claimOverrides);
-  }, [slides, caption, claimOverrides]);
+  }, [briefing, slides, caption, report, claimRegistry, canRollback]);
 
   if (!assessment || !slides) return null;
 
@@ -73,17 +74,20 @@ export const UnderstandableAuditOverview: React.FC<UnderstandableAuditOverviewPr
       ? {
           label: 'Bloqueado por inconsistência interna',
           badgeClass: 'bg-rose-500/15 text-rose-200 border-rose-500/40',
+          iconClass: 'text-rose-400',
           icon: ShieldAlert,
         }
       : assessment.overallStatus === 'requer_ajustes'
       ? {
           label: 'Requer ajustes antes de publicar',
           badgeClass: 'bg-amber-500/15 text-amber-200 border-amber-500/40',
+          iconClass: 'text-amber-400',
           icon: AlertTriangle,
         }
       : {
           label: 'Sem bloqueadores detectados — pronto para revisão humana',
           badgeClass: 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40',
+          iconClass: 'text-emerald-400',
           icon: ShieldCheck,
         };
 
@@ -97,11 +101,11 @@ export const UnderstandableAuditOverview: React.FC<UnderstandableAuditOverviewPr
           role="alert"
           className="bg-rose-950/60 border border-rose-500/40 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
         >
-          <div className="space-y-0.5">
+          <div className="space-y-0.5 min-w-0">
             <div className="font-semibold text-rose-200">
               Erro de serviço (não é um erro do seu texto — rascunho e auditoria local preservados)
             </div>
-            <div className="text-rose-200/85">{serviceError}</div>
+            <div className="text-rose-200/85 break-words">{serviceError}</div>
           </div>
           <button
             type="button"
@@ -117,8 +121,8 @@ export const UnderstandableAuditOverview: React.FC<UnderstandableAuditOverviewPr
 
       {/* First-screen understandable summary: Status + Blockers + Top 3 Priority Fixes */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <StatusIcon className="w-4 h-4 text-amber-400 shrink-0" />
+        <div className="flex items-center gap-2 min-w-0">
+          <StatusIcon className={`w-4 h-4 ${statusConfig.iconClass} shrink-0`} />
           <h3 className="text-xs sm:text-sm font-semibold text-slate-100">
             Resumo Compreensível (Invariantes Universais &amp; Evidências)
           </h3>
@@ -135,56 +139,91 @@ export const UnderstandableAuditOverview: React.FC<UnderstandableAuditOverviewPr
             Até 3 correções prioritárias (agrupadas por causa raiz)
           </div>
           <div className="grid grid-cols-1 gap-2">
-            {assessment.topPriorityFixes.map((fix, idx) => (
-              <div
-                key={fix.id}
-                className={`rounded-lg border p-3 text-xs space-y-1.5 ${
-                  fix.severity === 'bloqueador'
-                    ? 'bg-rose-950/35 border-rose-500/40'
-                    : 'bg-slate-900/90 border-slate-800'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-semibold text-slate-100">
-                    {idx + 1}. {fix.rootCause}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded ${
-                        fix.severity === 'bloqueador'
-                          ? 'bg-rose-500/20 text-rose-200'
-                          : fix.severity === 'alta'
-                          ? 'bg-amber-500/20 text-amber-200'
-                          : 'bg-slate-800 text-slate-300'
-                      }`}
-                    >
-                      {fix.severity}
-                    </span>
-                    {fix.affectedSlideNumbers.slice(0, 3).map((num) => {
-                      const target = slides.find((s) => s.slideNumber === num);
-                      if (!target) return null;
-                      return (
+            {assessment.topPriorityFixes.map((fix, idx) => {
+              const sortedSlides = [...fix.affectedSlideNumbers].sort((a, b) => a - b);
+              const visibleSlides = sortedSlides.slice(0, 4);
+              const hiddenSlideCount = Math.max(0, sortedSlides.length - visibleSlides.length);
+              const isClaimFix =
+                fix.id === 'fix-root-claims' || fix.id === 'fix-root-contradictory-claims';
+
+              return (
+                <div
+                  key={fix.id}
+                  data-testid={`priority-fix-${fix.id}`}
+                  className={`rounded-lg border p-3 text-xs space-y-2 min-w-0 ${
+                    fix.severity === 'bloqueador'
+                      ? 'bg-rose-950/35 border-rose-500/40'
+                      : 'bg-slate-900/90 border-slate-800'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-slate-100 min-w-0 break-words">
+                      {idx + 1}. {fix.rootCause}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <span
+                        className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded ${
+                          fix.severity === 'bloqueador'
+                            ? 'bg-rose-500/20 text-rose-200'
+                            : fix.severity === 'alta'
+                            ? 'bg-amber-500/20 text-amber-200'
+                            : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {fix.severity}
+                      </span>
+                      {visibleSlides.map((num) => {
+                        const target = slides.find((s) => s.slideNumber === num);
+                        if (!target) return null;
+                        return (
+                          <button
+                            key={num}
+                            type="button"
+                            onClick={() => onJumpToEditSlide(target.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-amber-300 hover:border-amber-400 cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            <span>Slide {String(num).padStart(2, '0')}</span>
+                          </button>
+                        );
+                      })}
+                      {hiddenSlideCount > 0 && (
+                        <span className="text-[10px] font-mono text-slate-400 px-1">
+                          +{hiddenSlideCount}
+                        </span>
+                      )}
+                      {isClaimFix && claimRegistry && (
                         <button
-                          key={num}
                           type="button"
-                          onClick={() => onJumpToEditSlide(target.id)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-amber-300 hover:border-amber-400 cursor-pointer"
+                          onClick={() => setShowClaims(true)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400/15 border border-amber-400/40 text-[11px] text-amber-200 hover:bg-amber-400/25 cursor-pointer"
                         >
-                          <Edit3 className="w-3 h-3" />
-                          <span>Slide {String(num).padStart(2, '0')}</span>
+                          <FileSearch className="w-3 h-3" />
+                          <span>Revisar afirmações</span>
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
+                  {fix.groupedSymptoms.length > 0 && (
+                    <ul className="space-y-0.5 text-[11px] text-slate-200/95">
+                      {fix.groupedSymptoms.slice(0, 3).map((symptom, sIdx) => (
+                        <li key={sIdx} className="leading-relaxed break-words">
+                          · {symptom}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="text-[11px] text-slate-300 leading-relaxed break-words">
+                    <span className="font-medium text-slate-200">Ação recomendada:</span> {fix.action}
+                  </p>
+                  {fix.evidence.length > 0 && (
+                    <div className="text-[11px] text-slate-400 leading-relaxed break-words">
+                      Evidência: {fix.evidence.slice(0, 3).join(' · ')}
+                    </div>
+                  )}
                 </div>
-                <p className="text-[11px] text-slate-300">{fix.action}</p>
-                {fix.evidence.length > 0 && (
-                  <div className="text-[11px] text-slate-400">
-                    Evidência: {fix.evidence.slice(0, 2).join(' · ')}
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       ) : (
@@ -283,71 +322,75 @@ export const UnderstandableAuditOverview: React.FC<UnderstandableAuditOverviewPr
             </div>
           ) : (
             <ul className="space-y-2">
-              {claimRegistry.claims.map((claim) => (
-                <li
-                  key={claim.id}
-                  className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] space-y-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-amber-300">
-                        {claim.slideNumber === 0 ? 'Legenda' : `Slide ${String(claim.slideNumber).padStart(2, '0')}`}
-                      </span>
-                      <span className="font-semibold text-slate-100">&ldquo;{claim.excerpt}&rdquo;</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">
-                        {CLAIM_KIND_LABELS[claim.claimType]}
-                      </span>
+              {claimRegistry.claims.map((claim) => {
+                const stableKey = `${claim.slideNumber}:${claim.excerpt.toLowerCase()}`;
+                const existingOverride = claimOverrides[stableKey] ?? claimOverrides[claim.id];
+                return (
+                  <li
+                    key={stableKey}
+                    className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-amber-300">
+                          {claim.slideNumber === 0 ? 'Legenda' : `Slide ${String(claim.slideNumber).padStart(2, '0')}`}
+                        </span>
+                        <span className="font-semibold text-slate-100">&ldquo;{claim.excerpt}&rdquo;</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">
+                          {CLAIM_KIND_LABELS[claim.claimType]}
+                        </span>
+                      </div>
+                      <select
+                        aria-label={`Classificar afirmação ${claim.excerpt}`}
+                        value={claim.status}
+                        onChange={(e) =>
+                          setClaimOverrides((prev) => ({
+                            ...prev,
+                            [stableKey]: {
+                              ...prev[stableKey],
+                              status: e.target.value as ClaimVerificationStatus,
+                            },
+                          }))
+                        }
+                        className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                      >
+                        {(Object.keys(CLAIM_STATUS_LABELS) as ClaimVerificationStatus[]).map((st) => (
+                          <option key={st} value={st}>
+                            {CLAIM_STATUS_LABELS[st]}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                    <select
-                      aria-label={`Classificar afirmação ${claim.excerpt}`}
-                      value={claim.status}
-                      onChange={(e) =>
-                        setClaimOverrides((prev) => ({
-                          ...prev,
-                          [claim.id]: {
-                            ...prev[claim.id],
-                            status: e.target.value as ClaimVerificationStatus,
-                          },
-                        }))
-                      }
-                      className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
-                    >
-                      {(Object.keys(CLAIM_STATUS_LABELS) as ClaimVerificationStatus[]).map((st) => (
-                        <option key={st} value={st}>
-                          {CLAIM_STATUS_LABELS[st]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <p className="text-slate-400">{claim.note}</p>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      value={claimOverrides[claim.id]?.source ?? claim.source ?? ''}
-                      onChange={(e) =>
-                        setClaimOverrides((prev) => ({
-                          ...prev,
-                          [claim.id]: { ...prev[claim.id], source: e.target.value },
-                        }))
-                      }
-                      placeholder="Informar fonte ou link de referência"
-                      className="sm:col-span-2 bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-[11px] text-slate-200 placeholder:text-slate-500"
-                    />
-                    <input
-                      type="text"
-                      value={claimOverrides[claim.id]?.date ?? claim.date ?? ''}
-                      onChange={(e) =>
-                        setClaimOverrides((prev) => ({
-                          ...prev,
-                          [claim.id]: { ...prev[claim.id], date: e.target.value },
-                        }))
-                      }
-                      placeholder="Data / ano (ex.: 2026)"
-                      className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-[11px] text-slate-200 placeholder:text-slate-500"
-                    />
-                  </div>
-                </li>
-              ))}
+                    <p className="text-slate-400">{claim.note}</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={existingOverride?.source ?? claim.source ?? ''}
+                        onChange={(e) =>
+                          setClaimOverrides((prev) => ({
+                            ...prev,
+                            [stableKey]: { ...prev[stableKey], source: e.target.value },
+                          }))
+                        }
+                        placeholder="Informar fonte ou link de referência"
+                        className="sm:col-span-2 bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-[11px] text-slate-200 placeholder:text-slate-500"
+                      />
+                      <input
+                        type="text"
+                        value={existingOverride?.date ?? claim.date ?? ''}
+                        onChange={(e) =>
+                          setClaimOverrides((prev) => ({
+                            ...prev,
+                            [stableKey]: { ...prev[stableKey], date: e.target.value },
+                          }))
+                        }
+                        placeholder="Data / ano (ex.: 2026)"
+                        className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-[11px] text-slate-200 placeholder:text-slate-500"
+                      />
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

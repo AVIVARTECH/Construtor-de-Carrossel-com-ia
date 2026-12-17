@@ -1,13 +1,8 @@
 import { auth } from '../firebase';
+import { resolveAuthBearerToken } from './firebaseAuthLogic';
 
 async function getCurrentBearerToken(forceRefresh = false): Promise<string | null> {
-  try {
-    const user = auth.currentUser;
-    if (!user) return null;
-    return await user.getIdToken(forceRefresh);
-  } catch {
-    return null;
-  }
+  return resolveAuthBearerToken(auth, forceRefresh);
 }
 
 /**
