@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AWARENESS_LEVELS,
+  COPY_FRAMEWORKS,
+  COPY_NICHES,
+  COPY_REGISTERS,
+  analyzeCopyQualityLocal,
+  applySafeLocalTypographyFixes,
   getCopyStageForIndex,
   getCopyStageLabel,
+  getPlatformCopyPlaybook,
   formatNumberedCopyScript,
   normalizeCopyCopilotSlides,
   mergeCopyIntoCarouselSlides,
@@ -118,4 +125,73 @@ test('normalizeCopyCopilotSlides and formatNumberedCopyScript include ladder ste
   const script = formatNumberedCopyScript(slides);
   assert.ok(script.includes('Capa · Gancho Visual'));
   assert.ok(script.includes('↳ Gancho p/ próximo slide: No próximo slide, revele o gargalo nº 1.'));
+});
+
+test('Chief Copy Director catalogs cover persuasive frameworks, niche compliance, Schwartz awareness, registers, and platform playbooks', () => {
+  assert.ok(COPY_FRAMEWORKS.length >= 8);
+  assert.ok(COPY_NICHES.length >= 10);
+  assert.equal(AWARENESS_LEVELS.length, 5);
+  assert.ok(COPY_REGISTERS.length >= 4);
+
+  const healthNiche = COPY_NICHES.find((n) => n.id === 'saude_bem_estar');
+  const lawNiche = COPY_NICHES.find((n) => n.id === 'direito_consultoria');
+  const financeNiche = COPY_NICHES.find((n) => n.id === 'financas_investimentos');
+  assert.ok(healthNiche?.complianceRule.includes('CFM'));
+  assert.ok(lawNiche?.complianceRule.includes('OAB'));
+  assert.ok(financeNiche?.complianceRule.includes('CVM'));
+
+  const liPlaybook = getPlatformCopyPlaybook('linkedin');
+  const ttPlaybook = getPlatformCopyPlaybook('tiktok');
+  assert.ok(liPlaybook.bodyWordRange[1] > ttPlaybook.bodyWordRange[1]);
+});
+
+test('analyzeCopyQualityLocal detects PT-BR pleonasms, gerundism, clichés, typography flaws, and applySafeLocalTypographyFixes cleans punctuation safely', () => {
+  const flawed = normalizeCopyCopilotSlides(
+    [
+      {
+        kicker: 'ATENÇÃO!!',
+        headline: 'Solução inovadora no mundo atual para você',
+        body: 'Vamos estar enviando o elo de ligação,sem perder tempo  hoje!!',
+      },
+      {
+        kicker: 'PASSO 01',
+        headline: 'Aplique o método direto',
+        body: 'Troque promessas genéricas por um critério verificável em 3 etapas claras.',
+      },
+    ],
+    2,
+    DEFAULT_BRIEFING
+  );
+
+  const diag = analyzeCopyQualityLocal(flawed, 'instagram');
+  assert.ok(diag.issues.some((i) => i.suggestion.includes('Pleonasmo')));
+  assert.ok(diag.issues.some((i) => i.suggestion.includes('Gerundismo')));
+  assert.ok(diag.issues.some((i) => i.category === 'clareza'));
+  assert.ok(diag.autoFixableCount >= 3);
+  assert.ok(diag.readabilityScore < 85);
+
+  const fixed = applySafeLocalTypographyFixes(flawed);
+  assert.equal(fixed[0].kicker, 'ATENÇÃO!');
+  assert.equal(fixed[0].body, 'Vamos estar enviando o elo de ligação, sem perder tempo hoje!');
+
+  const clean = normalizeCopyCopilotSlides(
+    [
+      {
+        kicker: 'DIREÇÃO EDITORIAL',
+        headline: 'O erro silencioso que trava sua retenção',
+        body: 'Veja o critério simples que transforma carrosséis comuns em leitura obrigatória.',
+      },
+      {
+        kicker: 'PRÓXIMO PASSO',
+        headline: 'Salve este guia para revisar antes de postar',
+        body: 'Comente EDITORIAL para receber o roteiro de revisão completo.',
+      },
+    ],
+    2,
+    DEFAULT_BRIEFING
+  );
+
+  const cleanDiag = analyzeCopyQualityLocal(clean, 'instagram');
+  assert.equal(cleanDiag.issues.length, 0);
+  assert.equal(cleanDiag.readabilityScore, 100);
 });

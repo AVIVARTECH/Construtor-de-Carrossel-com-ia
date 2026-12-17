@@ -1,16 +1,25 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ART_MOVEMENTS,
+  COLOR_HARMONY_MODES,
   DESIGN_BACKDROPS_CATALOG,
+  DESIGN_NICHES,
+  SLIDE_DESIGN_TACTICS,
   VALID_LUXURY_AESTHETICS,
   VALID_TEXTURE_FINISHES,
   VALID_THEME_CATEGORIES,
   adaptColorsForBackdrop,
+  applyConceptVariantToDesignPlan,
   applyProtectedPaletteToDesignPlan,
+  auditDesignPlanHeuristics,
+  autoFixDesignPlanHeuristics,
   buildDefaultThemeOptions,
   buildTypographyFromDesignPlan,
   ensureAccessibleDesignColors,
+  exportDesignPlanTokensCss,
   getDesignBackdropSpec,
+  inferDesignNicheFromText,
   inferThemeCategoryFromText,
   normalizeDesignCopilotPlan,
   tokenizeHeadlineWithHighlight,
@@ -224,5 +233,168 @@ describe('designCopilotLogic (Intelligent Theme-Aware Art Direction)', () => {
     assert.equal(synced.bodyFont, 'Instrument Sans');
     assert.equal(synced.letterSpacingPx, -0.6);
   });
+
+  it('provides 12 specialized creative niches, 8 art movements, 6 color harmonies, 5 slide tactics, and infers diverse niches accurately', () => {
+    assert.equal(DESIGN_NICHES.length, 12);
+    assert.equal(ART_MOVEMENTS.length, 8);
+    assert.equal(COLOR_HARMONY_MODES.length, 6);
+    assert.equal(SLIDE_DESIGN_TACTICS.length, 5);
+
+    assert.equal(inferDesignNicheFromText('Clínica médica e saúde integrativa para pacientes'), 'saude_clinicas');
+    assert.equal(inferDesignNicheFromText('Gestão de patrimônio e investimentos na bolsa'), 'financas_investimentos');
+    assert.equal(inferDesignNicheFromText('Arquitetura de interiores para apartamento de alto padrão'), 'arquitetura_imoveis');
+    assert.equal(inferDesignNicheFromText('Cafeteria artesanal e gastronomia autoral'), 'gastronomia_hospitalidade');
+    assert.equal(inferDesignNicheFromText('Coleção de moda e skincare de luxo'), 'moda_beleza_luxo');
+    assert.equal(inferDesignNicheFromText('Treino de alta performance para corrida e atleta'), 'esporte_performance');
+    assert.equal(inferDesignNicheFromText('Automação de software SaaS com inteligência artificial'), 'tecnologia_saas');
+  });
+
+  it('normalizes 3 A/B/C concept variants within Firestore 30-key limit and applies any variant cleanly', () => {
+    const plan = normalizeDesignCopilotPlan(
+      {
+        artDirectionName: 'Editorial Arquitetônico',
+        detectedThemeCategory: 'campanha',
+        creativeNicheId: 'arquitetura_imoveis',
+        artMovementId: 'editorial_museu',
+        colorHarmonyMode: 'monocromatico_luxo',
+        conceptVariants: [
+          {
+            id: 'A',
+            label: 'Luxo silencioso mineral',
+            conceptName: 'Galeria Travertino',
+            rationale: 'Espaço negativo amplo com serifa de museu.',
+            artMovementId: 'editorial_museu',
+            luxuryAestheticCategory: 'minimalismo_sofisticado',
+            premiumTextureFinish: 'papel_algodao_fino',
+            recommendedBackdropId: 'papiro_moderno_editorial',
+            colors: {
+              bgColor: '#F3EFE6',
+              headingColor: '#1B1917',
+              highlightColor: '#8A5A2B',
+              bodyColor: '#3B3630',
+              scrimColor: '#F3EFE6',
+            },
+            typography: { headingFont: 'Cormorant Garamond', bodyFont: 'DM Sans', headingSizeScale: 1.2, bodySizeScale: 1.0 },
+          },
+          {
+            id: 'B',
+            label: 'Contraste dramático noturno',
+            conceptName: 'Noir Concreto',
+            rationale: 'Superfície escura com acento champanhe.',
+            artMovementId: 'noir_cinematografico',
+            luxuryAestheticCategory: 'luxo_nocturno_metalico',
+            premiumTextureFinish: 'brilho_metalico_acetinado',
+            recommendedBackdropId: 'papiro_executivo_grafite',
+            colors: {
+              bgColor: '#15181E',
+              headingColor: '#F8F5EE',
+              highlightColor: '#E6A960',
+              bodyColor: '#D6D2C9',
+              scrimColor: '#14181E',
+            },
+            typography: { headingFont: 'Bodoni Moda', bodyFont: 'Plus Jakarta Sans', headingSizeScale: 1.18, bodySizeScale: 0.98 },
+          },
+          {
+            id: 'C',
+            label: 'Grid rigoroso Bauhaus',
+            conceptName: 'Suíço Modular',
+            rationale: 'Filetes precisos e tipografia geométrica.',
+            artMovementId: 'suico_internacional',
+            luxuryAestheticCategory: 'editorial_alto_contraste',
+            premiumTextureFinish: 'fosco_veludo_editorial',
+            recommendedBackdropId: 'tema_campanha_impacto_studio',
+            colors: {
+              bgColor: '#10141D',
+              headingColor: '#F8FAFC',
+              highlightColor: '#FBBF24',
+              bodyColor: '#CBD5E1',
+              scrimColor: '#10141D',
+            },
+            typography: { headingFont: 'Syne', bodyFont: 'Manrope', headingSizeScale: 1.16, bodySizeScale: 0.98 },
+          },
+        ],
+      },
+      SAMPLE_SLIDES,
+      'completo',
+      false,
+      'feed_portrait',
+      'Arquitetura minimalista contemporânea'
+    );
+
+    // Crucial Firestore schema guard: firestore.rules enforces designPlan.keys().size() <= 30
+    assert.ok(
+      Object.keys(plan).length <= 30,
+      `DesignCopilotPlan must have <= 30 top-level keys for Firestore rules, got ${Object.keys(plan).length}`
+    );
+    assert.equal(plan.creativeNicheId, 'arquitetura_imoveis');
+    assert.equal(plan.artMovementId, 'editorial_museu');
+    assert.equal(plan.colorHarmonyMode, 'monocromatico_luxo');
+    assert.equal(plan.conceptVariants?.length, 3);
+
+    const switchedB = applyConceptVariantToDesignPlan(plan, plan.conceptVariants![1]);
+    assert.equal(switchedB.artDirectionName, 'Noir Concreto');
+    assert.equal(switchedB.typography.headingFont, 'Bodoni Moda');
+    assert.equal(switchedB.artMovementId, 'noir_cinematografico');
+    assert.ok(getContrastRatio(switchedB.colors.headingColor, switchedB.colors.scrimColor) >= 4.8);
+  });
+
+  it('audits WCAG contrast, typographic hierarchy, uppercase kerning, rhythm monotony, highlights, and format orientation, and repairs them with 1-click auto-fix', () => {
+    const basePlan = normalizeDesignCopilotPlan(
+      { detectedThemeCategory: 'papiro', recommendedBackdropId: 'papiro_horizontal_pergaminho' },
+      SAMPLE_SLIDES,
+      'completo',
+      false,
+      'feed_portrait',
+      'Estudo em papiro'
+    );
+
+    const degradedPlan = {
+      ...basePlan,
+      backgroundMode: 'curated_photo' as const,
+      recommendedBackdropId: 'papiro_horizontal_pergaminho' as const,
+      colors: {
+        ...basePlan.colors,
+        scrimColor: '#111111',
+        headingColor: '#222222', // low contrast
+        bodyColor: '#262626', // low contrast
+        highlightColor: '#1C1C1C', // low contrast
+      },
+      typography: {
+        ...basePlan.typography,
+        headingSizeScale: 1.0,
+        bodySizeScale: 1.0, // compressed hierarchy (< 1.12x)
+        headingUppercase: true,
+        letterSpacingPx: -0.9, // tight kerning on uppercase
+      },
+      slideOverrides: basePlan.slideOverrides.map((ov) => ({
+        ...ov,
+        layoutArchetype: 'editorial_split' as const, // monotonous rhythm
+        highlightPhrase: 'palavra-inexistente-no-titulo', // broken highlight
+      })),
+    };
+
+    const before = auditDesignPlanHeuristics(degradedPlan, SAMPLE_SLIDES, 'feed_portrait');
+    assert.equal(before.passesWcagAA, false);
+    assert.ok(before.score < 60, `Expected low heuristic score on degraded plan, got ${before.score}`);
+    assert.ok(before.issues.some((i) => i.id === 'wcag-heading'));
+    assert.ok(before.issues.some((i) => i.id === 'typo-hierarchy'));
+    assert.ok(before.issues.some((i) => i.id === 'typo-uppercase-kerning'));
+    assert.ok(before.issues.some((i) => i.id === 'rhythm-monotony'));
+    assert.ok(before.issues.some((i) => i.id === 'highlight-mismatch'));
+    assert.ok(before.issues.some((i) => i.id === 'format-orientation-mismatch'));
+
+    const fixed = autoFixDesignPlanHeuristics(degradedPlan, SAMPLE_SLIDES, 'feed_portrait');
+    const after = auditDesignPlanHeuristics(fixed, SAMPLE_SLIDES, 'feed_portrait');
+    assert.equal(after.passesWcagAA, true);
+    assert.equal(after.issues.length, 0, `Expected 0 remaining issues after auto-fix, got: ${after.issues.map((i) => i.id).join(', ')}`);
+    assert.equal(after.score, 100);
+    assert.ok(after.rhythmDiversityCount >= 2);
+
+    const cssTokens = exportDesignPlanTokensCss(fixed);
+    assert.ok(cssTokens.includes(':root {'));
+    assert.ok(cssTokens.includes('--color-heading:'));
+    assert.ok(cssTokens.includes('--font-display:'));
+  });
 });
+
 

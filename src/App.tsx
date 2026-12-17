@@ -45,8 +45,13 @@ import {
   type ImageFormatId,
   type PlatformId,
   type ScriptModelId,
+  type SlideItem,
   type VisualStyleId,
 } from './utils/carouselLogic';
+import type {
+  AuditHandoffPacket,
+  SurgicalAuditFixPatch,
+} from './utils/multidisciplinaryAuditEngine';
 import type { SlideQrCodeConfig } from './utils/qrCodeLogic';
 import { FieldCopilotTrigger } from './components/FieldCopilotTrigger';
 import { CanvasSlideRenderer } from './components/CanvasSlideRenderer';
@@ -70,7 +75,33 @@ import {
 import { StrategicPresetField } from './components/StrategicPresetField';
 import { BriefingGuidedTour } from './components/BriefingGuidedTour';
 import { AdaptiveEditorialSystemPanel } from './components/AdaptiveEditorialSystemPanel';
+import { BriefingIntelligenceStudio } from './components/BriefingIntelligenceStudio';
 import { applyGuidedExampleToBriefing } from './utils/briefingTourLogic';
+import {
+  auditBriefingHeuristics,
+  autoCalibrateBriefingHeuristics,
+  exportExecutiveBriefingMarkdown,
+  isFormatCompatibleWithPlatform,
+  type BriefingArchitectResult,
+  type BriefingFunnelStage,
+} from './utils/briefingIntelligenceLogic';
+import {
+  DEFAULT_EDITORIAL_PLANNING_OVERRIDES,
+  buildCognitiveReasoningMatrix,
+  buildContextProfileFromBriefing,
+  getFamiliarityOption,
+  getSensitivityOption,
+  getTimelinessOption,
+  type EditorialPlanningOverrides,
+} from './utils/contextualProfileAndMemory';
+import {
+  buildSlideFromArchetype,
+  findAndReplaceInSlides,
+  reorderSlidesByIndex,
+  standardizeDeckKickers,
+  type SlideArchetypeId,
+  type StudioSlidePolishMode,
+} from './utils/slideStudioEngine';
 import {
   buildContextualStrategyPresets,
   buildThemeSignature,
@@ -113,16 +144,28 @@ import {
   type CarouselDecisionReport,
 } from './utils/decisionLogic';
 import {
+  DEFAULT_COPY_DIRECTOR_CONFIG,
+  applySafeLocalTypographyFixes,
   formatNumberedCopyScript,
   mergeCopyIntoCarouselSlides,
+  normalizeCopyCopilotSlides,
   type CopyCopilotResult,
   type CopyCopilotSlide,
+  type CopyDirectorConfig,
+  type CopyHookVariant,
+  type CopySlideRewriteIntent,
 } from './utils/copyCopilotLogic';
 import {
+  DEFAULT_DESIGN_DIRECTOR_CONFIG,
+  applyConceptVariantToDesignPlan,
+  autoFixDesignPlanHeuristics,
   buildTypographyFromDesignPlan,
+  type DesignConceptVariant,
   type DesignCopilotPlan,
+  type DesignDirectorConfig,
   type DesignSpecialtyFocus,
   type SlideDesignOverride,
+  type SlideDesignTacticId,
 } from './utils/designCopilotLogic';
 import type { CarouselQualityMeta, HookAlternative } from './utils/editorialExcellence';
 import {
@@ -277,6 +320,38 @@ export default function App() {
   const [isGeneratingCarousel, setIsGeneratingCarousel] = useState(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [planningOverrides, setPlanningOverrides] = useState<EditorialPlanningOverrides>(
+    DEFAULT_EDITORIAL_PLANNING_OVERRIDES
+  );
+
+  const handleChangePlanningOverrides = useCallback((patch: Partial<EditorialPlanningOverrides>) => {
+    setPlanningOverrides((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const activeEditorialContextProfile = useMemo(
+    () =>
+      buildContextProfileFromBriefing(briefing, {
+        ...(!planningOverrides.autoSyncMode && planningOverrides.familiarityOverride !== 'auto'
+          ? { familiarity: planningOverrides.familiarityOverride }
+          : {}),
+        ...(!planningOverrides.autoSyncMode && planningOverrides.sensitivityOverride !== 'auto'
+          ? { sensitivity: planningOverrides.sensitivityOverride }
+          : {}),
+        ...(!planningOverrides.autoSyncMode && planningOverrides.timelinessOverride !== 'auto'
+          ? { timeliness: planningOverrides.timelinessOverride }
+          : {}),
+        cognitiveFocus: planningOverrides.autoSyncMode ? 'auto' : planningOverrides.cognitiveFocus,
+        constraints: planningOverrides.constraints,
+      }),
+    [briefing, planningOverrides]
+  );
+
+  const activeCognitiveMatrix = useMemo(
+    () => buildCognitiveReasoningMatrix(activeEditorialContextProfile),
+    [activeEditorialContextProfile]
+  );
+
+  const liveBriefingAudit = useMemo(() => auditBriefingHeuristics(briefing), [briefing]);
 
   const activeStrategyPack = useMemo<StrategyPresetPack>(() => {
     const signature = buildThemeSignature(briefing);
@@ -293,7 +368,10 @@ export default function App() {
       const response = await apiFetch('/api/briefing/strategy-presets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ briefing }),
+        body: JSON.stringify({
+          briefing,
+          cognitiveContext: activeCognitiveMatrix.serverPromptDirective,
+        }),
       });
       if (!response.ok) {
         throw new Error('Falha ao gerar sugestões estratégicas');
@@ -314,7 +392,7 @@ export default function App() {
     } finally {
       setIsLoadingStrategyPresets(false);
     }
-  }, [briefing]);
+  }, [briefing, activeCognitiveMatrix.serverPromptDirective]);
 
   const handleApplyStrategyCombo = useCallback(
     (mode: 'ideal' | 'autoridade' | 'conversao' | 'multi_publico') => {
@@ -438,17 +516,76 @@ export default function App() {
     report: CarouselDecisionReport | null;
     qualityMeta: CarouselQualityMeta | null;
   } | null>(null);
+  const [activeAuditHandoff, setActiveAuditHandoff] = useState<AuditHandoffPacket | null>(null);
 
   // Dedicated Copiloto de Copy state
   const [copySummary, setCopySummary] = useState('');
+  const [copyDirectorConfig, setCopyDirectorConfig] = useState<CopyDirectorConfig>(
+    DEFAULT_COPY_DIRECTOR_CONFIG
+  );
   const [copyResult, setCopyResult] = useState<CopyCopilotResult | null>(null);
   const [isGeneratingCopy, setIsGeneratingCopy] = useState(false);
+  const [isProofreadingCopy, setIsProofreadingCopy] = useState(false);
+  const [rewritingCopySlideNumber, setRewritingCopySlideNumber] = useState<number | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
 
   // Dedicated Copiloto de Design state
   const [designBrief, setDesignBrief] = useState('');
   const [designSpecialty, setDesignSpecialty] = useState<DesignSpecialtyFocus>('completo');
+  const [designDirectorConfig, setDesignDirectorConfig] = useState<DesignDirectorConfig>(
+    DEFAULT_DESIGN_DIRECTOR_CONFIG
+  );
   const [designPlan, setDesignPlan] = useState<DesignCopilotPlan | null>(null);
+  const [redesigningDesignSlideNumber, setRedesigningDesignSlideNumber] = useState<number | null>(
+    null
+  );
+
+  // Briefing Intelligence Studio & AI Briefing Architect state
+  const [briefingArchitectResult, setBriefingArchitectResult] =
+    useState<BriefingArchitectResult | null>(null);
+  const [isArchitectingBriefing, setIsArchitectingBriefing] = useState(false);
+  const [briefingArchitectError, setBriefingArchitectError] = useState<string | null>(null);
+  const [briefingRollbackSnapshot, setBriefingRollbackSnapshot] =
+    useState<CarouselBriefing | null>(null);
+
+  const handleCopyBriefingMarkdown = useCallback(async () => {
+    const md = exportExecutiveBriefingMarkdown(
+      briefing,
+      briefingArchitectResult,
+      activeCognitiveMatrix
+    );
+    try {
+      await navigator.clipboard.writeText(md);
+      setStatusBanner('Briefing executivo (.md) copiado para a área de transferência!');
+    } catch {
+      setStatusBanner('Não foi possível copiar automaticamente; use o botão "Baixar .md".');
+    }
+  }, [briefing, briefingArchitectResult, activeCognitiveMatrix]);
+
+  const handleDownloadBriefingMarkdown = useCallback(() => {
+    const md = exportExecutiveBriefingMarkdown(
+      briefing,
+      briefingArchitectResult,
+      activeCognitiveMatrix
+    );
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `briefing-editorial-${briefing.platform}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setStatusBanner('Briefing executivo exportado em Markdown (.md).');
+  }, [briefing, briefingArchitectResult, activeCognitiveMatrix]);
+
+  const handleAutoFixLiveBriefing = useCallback(() => {
+    const calibrated = autoCalibrateBriefingHeuristics(briefing);
+    setBriefingRollbackSnapshot(briefing);
+    setBriefing(calibrated);
+    setStatusBanner('Briefing calibrado automaticamente para prontidão máxima (Desfazer disponível na Central).');
+  }, [briefing]);
 
   // Brand DNA (Etapa 4 & 5: saved brands persistence, custom brand palettes, active Copilot context, WCAG & rollback)
   const [savedBrandDnas, setSavedBrandDnas] = useState<SavedBrandDnaRecord[]>([]);
@@ -1628,6 +1765,175 @@ export default function App() {
     [carouselResult.slides, recordUndoSnapshot]
   );
 
+  // Slide Studio Pro: Archetype insertion, Drag-Drop reorder, Batch Find & Replace, Kicker standardization, Caption/Hashtags & Surgical AI Polish
+  const [polishingStudioSlideId, setPolishingStudioSlideId] = useState<string | null>(null);
+  const [lastStudioPolishRationale, setLastStudioPolishRationale] = useState<string | null>(null);
+
+  const handleAddSlideFromArchetype = useCallback(
+    (archetypeId: SlideArchetypeId, afterSlideId?: string) => {
+      if (carouselResult.slides.length >= 12) {
+        setStatusBanner('Limite máximo de 12 slides atingido para manter a compatibilidade do carrossel.');
+        return;
+      }
+      recordUndoSnapshot();
+      const insertAfterIdx = afterSlideId
+        ? carouselResult.slides.findIndex((s) => s.id === afterSlideId)
+        : carouselResult.slides.length - 1;
+      const insertPos = insertAfterIdx >= 0 ? insertAfterIdx + 1 : carouselResult.slides.length;
+      const created = buildSlideFromArchetype({
+        archetypeId,
+        briefing,
+        nextSlideNumber: insertPos + 1,
+      });
+      const nextSlides = [
+        ...carouselResult.slides.slice(0, insertPos),
+        created,
+        ...carouselResult.slides.slice(insertPos),
+      ].map((s, idx) => ({ ...s, slideNumber: idx + 1 }));
+      setCarouselResult((prev) => ({ ...prev, slides: nextSlides }));
+      setBriefing((prev) => ({ ...prev, slideCount: nextSlides.length }));
+      setActiveSlideId(created.id);
+      setStatusBanner(`Slide inserido com arquétipo editorial! Total: ${nextSlides.length} slides.`);
+    },
+    [briefing, carouselResult.slides, recordUndoSnapshot]
+  );
+
+  const handleReorderSlides = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (fromIndex === toIndex) return;
+      recordUndoSnapshot();
+      const nextSlides = reorderSlidesByIndex(carouselResult.slides, fromIndex, toIndex);
+      setCarouselResult((prev) => ({ ...prev, slides: nextSlides }));
+      setStatusBanner(`Ordem atualizada: slide movido da posição ${fromIndex + 1} para ${toIndex + 1}.`);
+    },
+    [carouselResult.slides, recordUndoSnapshot]
+  );
+
+  const handleFindAndReplaceInDeck = useCallback(
+    (findText: string, replaceText: string, caseSensitive: boolean) => {
+      const result = findAndReplaceInSlides(
+        carouselResult.slides,
+        findText,
+        replaceText,
+        caseSensitive
+      );
+      if (result.matchCount === 0) {
+        setStatusBanner(`Nenhuma ocorrência encontrada para "${findText}".`);
+        return;
+      }
+      recordUndoSnapshot();
+      setCarouselResult((prev) => ({ ...prev, slides: result.slides }));
+      setStatusBanner(
+        `${result.matchCount} ocorrência(s) substituída(s) nos slides ${result.affectedSlideNumbers.join(', ')} (Ctrl+Z para desfazer).`
+      );
+    },
+    [carouselResult.slides, recordUndoSnapshot]
+  );
+
+  const handleStandardizeKickers = useCallback(
+    (prefix: string) => {
+      recordUndoSnapshot();
+      const nextSlides = standardizeDeckKickers(carouselResult.slides, prefix);
+      setCarouselResult((prev) => ({ ...prev, slides: nextSlides }));
+      setStatusBanner(`Numeração dos kickers harmonizada no padrão "${prefix} 01..N".`);
+    },
+    [carouselResult.slides, recordUndoSnapshot]
+  );
+
+  const handleUpdateCaptionAndHashtags = useCallback((caption: string, hashtags: string[]) => {
+    setCarouselResult((prev) => ({
+      ...prev,
+      caption: caption.slice(0, 3500),
+      hashtags: hashtags.slice(0, 30),
+    }));
+  }, []);
+
+  const handleUpdateBriefingVisuals = useCallback(
+    (patch: Partial<Pick<CarouselBriefing, 'visualStyle' | 'paletteId'>>) => {
+      recordUndoSnapshot();
+      setBriefing((prev) => ({ ...prev, ...patch }));
+      setStatusBanner('Visual do carrossel atualizado ao vivo em todos os slides.');
+    },
+    [recordUndoSnapshot]
+  );
+
+  const handlePolishStudioSlideWithAI = useCallback(
+    async (slideId: string, mode: StudioSlidePolishMode, customInstruction?: string) => {
+      const idx = carouselResult.slides.findIndex((s) => s.id === slideId);
+      const targetSlide = idx >= 0 ? carouselResult.slides[idx] : null;
+      if (!targetSlide) return;
+
+      setPolishingStudioSlideId(slideId);
+      setLastStudioPolishRationale(null);
+      setStatusBanner(
+        `Direção Cirúrgica IA refinando Slide ${String(targetSlide.slideNumber).padStart(2, '0')}...`
+      );
+
+      try {
+        const res = await apiFetch('/api/studio/polish-slide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            briefing: { ...briefing, globalBackgroundImageDataUrl: null },
+            slide: {
+              slideNumber: targetSlide.slideNumber,
+              kicker: targetSlide.kicker,
+              headline: targetSlide.headline,
+              body: targetSlide.body,
+              visualPrompt: targetSlide.visualPrompt,
+              designTip: targetSlide.designTip,
+            },
+            totalSlides: carouselResult.slides.length,
+            prevHeadline: idx > 0 ? carouselResult.slides[idx - 1].headline : '',
+            nextHeadline:
+              idx < carouselResult.slides.length - 1 ? carouselResult.slides[idx + 1].headline : '',
+            mode,
+            customInstruction,
+            cognitiveContext: activeCognitiveMatrix.serverPromptDirective,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.polished) {
+          throw new Error(data?.error || 'Falha ao refinar slide');
+        }
+        recordUndoSnapshot();
+        setCarouselResult((prev) => ({
+          ...prev,
+          slides: prev.slides.map((s) =>
+            s.id === slideId
+              ? {
+                  ...s,
+                  kicker: data.polished.kicker,
+                  headline: data.polished.headline,
+                  body: data.polished.body,
+                  visualPrompt: data.polished.visualPrompt,
+                  designTip: data.polished.designTip,
+                }
+              : s
+          ),
+        }));
+        const rationale =
+          typeof data.polished.rationale === 'string'
+            ? data.polished.rationale
+            : 'Slide refinado pela direção editorial IA.';
+        setLastStudioPolishRationale(rationale);
+        setStatusBanner(
+          `Slide ${String(targetSlide.slideNumber).padStart(2, '0')} refinado com sucesso! (Ctrl+Z para desfazer)`
+        );
+      } catch {
+        setStatusBanner('Não foi possível acionar o refino cirúrgico agora. Tente novamente.');
+      } finally {
+        setPolishingStudioSlideId(null);
+      }
+    },
+    [
+      activeCognitiveMatrix.serverPromptDirective,
+      briefing,
+      carouselResult.slides,
+      recordUndoSnapshot,
+    ]
+  );
+
   // Projects Library, Brand Kits & JSON Backup Handlers (Phase 3 + Firebase Cloud Sync)
   const handleSaveProjectSnapshot = useCallback(() => {
     const snap = buildCurrentProjectRecord();
@@ -2030,6 +2336,7 @@ export default function App() {
             })),
             creativeDirection: designBrief,
             specialtyFocus: designSpecialty,
+            directorConfig: designDirectorConfig,
           }),
         });
         if (!designRes.ok) return null;
@@ -2067,7 +2374,10 @@ export default function App() {
       const response = await apiFetch('/api/carousel/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ briefing }),
+        body: JSON.stringify({
+          briefing,
+          cognitiveContext: activeCognitiveMatrix.serverPromptDirective,
+        }),
       });
 
       let finalResult: GeneratedCarouselResult | null = null;
@@ -2286,7 +2596,16 @@ export default function App() {
 
   // Slide Text & Spatial Placement Updates
   const handleUpdateSlideText = useCallback(
-    (slideId: string, patch: Partial<{ kicker: string; headline: string; body: string }>) => {
+    (
+      slideId: string,
+      patch: Partial<{
+        kicker: string;
+        headline: string;
+        body: string;
+        visualPrompt: string;
+        designTip: string;
+      }>
+    ) => {
       setCarouselResult((prev) => ({
         ...prev,
         slides: prev.slides.map((s) => (s.id === slideId ? { ...s, ...patch } : s)),
@@ -3185,17 +3504,118 @@ export default function App() {
     }
   }, []);
 
+  const handleApplyAuditSurgicalPatch = useCallback(
+    (patch: SurgicalAuditFixPatch) => {
+      recordUndoSnapshot();
+      if (patch.briefingPatch) {
+        setBriefing((prev) => ({
+          ...prev,
+          ...patch.briefingPatch,
+          customColors: patch.briefingPatch?.customColors
+            ? { ...prev.customColors, ...patch.briefingPatch.customColors }
+            : prev.customColors,
+        }));
+      }
+      if (patch.typographyPatch) {
+        setTypography((prev) => ({ ...prev, ...patch.typographyPatch }));
+      }
+      if (patch.updatedSlides) {
+        setCarouselResult((prev) => ({
+          ...prev,
+          slides: patch.updatedSlides!,
+        }));
+      }
+      setStatusBanner(patch.summary);
+    },
+    [recordUndoSnapshot]
+  );
+
+  const handleApplyAuditAiSlideFix = useCallback(
+    (
+      slideId: string,
+      fixedFields: Pick<SlideItem, 'kicker' | 'headline' | 'body' | 'visualPrompt' | 'designTip'>,
+      summary: string
+    ) => {
+      recordUndoSnapshot();
+      setCarouselResult((prev) => ({
+        ...prev,
+        slides: prev.slides.map((slide) =>
+          slide.id === slideId
+            ? {
+                ...slide,
+                kicker: fixedFields.kicker,
+                headline: fixedFields.headline,
+                body: fixedFields.body,
+                visualPrompt: fixedFields.visualPrompt,
+                designTip: fixedFields.designTip,
+              }
+            : slide
+        ),
+      }));
+      setStatusBanner(summary);
+    },
+    [recordUndoSnapshot]
+  );
+
+  const handleDispatchAuditHandoff = useCallback(
+    (packet: AuditHandoffPacket) => {
+      const stripPreviousAuditBlock = (text: string): string => {
+        const markerIdx = text.indexOf('[DIRETRIZES DA AUDITORIA');
+        return (markerIdx >= 0 ? text.slice(0, markerIdx) : text).trim();
+      };
+
+      setActiveAuditHandoff(packet);
+
+      if (packet.targetStep === 'copy') {
+        setCopySummary((prev) => {
+          const base = stripPreviousAuditBlock(prev);
+          return base ? `${base}\n\n${packet.promptInjectionText}` : packet.promptInjectionText;
+        });
+      } else if (packet.targetStep === 'design') {
+        setDesignBrief((prev) => {
+          const base = stripPreviousAuditBlock(prev);
+          return base ? `${base}\n\n${packet.promptInjectionText}` : packet.promptInjectionText;
+        });
+      } else if (packet.targetStep === 'studio' && packet.affectedSlideNumbers.length > 0) {
+        const firstAffected = carouselResult.slides.find(
+          (slide) => slide.slideNumber === packet.affectedSlideNumbers[0]
+        );
+        if (firstAffected) {
+          setActiveSlideId(firstAffected.id);
+          setStudioViewMode('stage');
+        }
+      }
+
+      setActiveStep(packet.targetStep);
+      setStatusBanner(
+        `Diretrizes da Auditoria enviadas para ${packet.stageLabel} (${packet.copilotName}).`
+      );
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [carouselResult.slides]
+  );
+
   // Dedicated Copiloto de Copy Handlers
+  const handleChangeCopyDirectorConfig = useCallback((patch: Partial<CopyDirectorConfig>) => {
+    setCopyDirectorConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
   const handleGenerateCopyCopilot = useCallback(async () => {
     setIsGeneratingCopy(true);
     setCopyError(null);
-    setStatusBanner(`Copiloto de Copy redigindo o texto exato dos ${briefing.slideCount} slides...`);
+    setStatusBanner(`Direção de Copy redigindo ${briefing.slideCount} slides, ganchos A/B/C e legenda...`);
 
     try {
       const response = await apiFetch('/api/copy/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ briefing, summary: copySummary }),
+        body: JSON.stringify({
+          briefing,
+          summary: copySummary,
+          directorConfig: copyDirectorConfig,
+        }),
       });
 
       const data = await response.json().catch(() => ({}));
@@ -3211,7 +3631,7 @@ export default function App() {
 
       setCopyResult(data.copyResult);
       setStatusBanner(
-        `Copiloto de Copy concluiu ${data.copyResult.slides.length} slides enumerados!`
+        `Copiloto de Copy concluiu ${data.copyResult.slides.length} slides com ganchos A/B/C e legenda editorial!`
       );
       if (voiceEnabled && data.copyResult.voiceSummary) {
         speakText(data.copyResult.voiceSummary);
@@ -3223,7 +3643,200 @@ export default function App() {
     } finally {
       setIsGeneratingCopy(false);
     }
-  }, [briefing, copySummary, speakText, voiceEnabled]);
+  }, [briefing, copyDirectorConfig, copySummary, speakText, voiceEnabled]);
+
+  const handleProofreadCopyCopilot = useCallback(async () => {
+    setIsProofreadingCopy(true);
+    setCopyError(null);
+    setStatusBanner('Revisor-Chefe analisando gramática, ortografia, crase e coesão contextual...');
+
+    const sourceSlides: CopyCopilotSlide[] = copyResult
+      ? copyResult.slides
+      : normalizeCopyCopilotSlides(
+          carouselResult.slides.map((s) => ({
+            slideNumber: s.slideNumber,
+            kicker: s.kicker,
+            headline: s.headline,
+            body: s.body,
+            copyNote: s.designTip || '',
+          })),
+          carouselResult.slides.length,
+          briefing
+        );
+    const sourceCaption = copyResult?.editorialCaption ?? carouselResult.caption;
+
+    try {
+      const response = await apiFetch('/api/copy/proofread', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          briefing,
+          slides: sourceSlides,
+          editorialCaption: sourceCaption,
+          directorConfig: copyDirectorConfig,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.proofreadReport) {
+        const message =
+          typeof data.error === 'string' && data.error.trim()
+            ? data.error
+            : 'Não foi possível concluir a revisão gramatical e contextual agora.';
+        setCopyError(message);
+        setStatusBanner(message);
+        return;
+      }
+
+      setCopyResult((prev) => {
+        if (prev) {
+          return { ...prev, proofreadReport: data.proofreadReport };
+        }
+        return {
+          generatedAt: new Date().toISOString(),
+          slideCount: sourceSlides.length,
+          summaryUsed: copySummary,
+          slides: sourceSlides,
+          numberedScript: formatNumberedCopyScript(sourceSlides),
+          voiceSummary: data.proofreadReport.summary,
+          editorialCaption: sourceCaption,
+          proofreadReport: data.proofreadReport,
+        };
+      });
+
+      const count = Array.isArray(data.proofreadReport.issues)
+        ? data.proofreadReport.issues.length
+        : 0;
+      setStatusBanner(
+        count > 0
+          ? `Revisão PT-BR concluída (${data.proofreadReport.overallLinguisticScore}%): ${count} ajuste${count > 1 ? 's' : ''} sugerido${count > 1 ? 's' : ''}.`
+          : `Revisão PT-BR concluída (${data.proofreadReport.overallLinguisticScore}%): texto impecável!`
+      );
+    } catch {
+      const message = 'Erro de rede ao executar a revisão gramatical e contextual.';
+      setCopyError(message);
+      setStatusBanner(message);
+    } finally {
+      setIsProofreadingCopy(false);
+    }
+  }, [briefing, carouselResult.caption, carouselResult.slides, copyDirectorConfig, copyResult, copySummary]);
+
+  const handleApplyProofreadCorrections = useCallback(() => {
+    setCopyResult((prev) => {
+      if (!prev?.proofreadReport) return prev;
+      const correctedSlides = prev.proofreadReport.correctedSlides;
+      return {
+        ...prev,
+        slides: correctedSlides,
+        numberedScript: formatNumberedCopyScript(correctedSlides),
+        editorialCaption: prev.proofreadReport.correctedCaption ?? prev.editorialCaption,
+        proofreadReport: {
+          ...prev.proofreadReport,
+          issues: [],
+          overallLinguisticScore: Math.max(prev.proofreadReport.overallLinguisticScore, 96),
+          orthographyStatus: 'excelente',
+          grammarStatus: 'excelente',
+          cohesionStatus: 'excelente',
+          toneFitStatus: 'excelente',
+          summary: 'Todas as correções gramaticais, ortográficas e contextuais foram aplicadas aos slides.',
+        },
+      };
+    });
+    setStatusBanner('Correções gramaticais, ortográficas e contextuais aplicadas!');
+  }, []);
+
+  const handleApplySafeCopyTypographyFixes = useCallback(() => {
+    setCopyResult((prev) => {
+      if (!prev) return prev;
+      const fixedSlides = applySafeLocalTypographyFixes(prev.slides);
+      return {
+        ...prev,
+        slides: fixedSlides,
+        numberedScript: formatNumberedCopyScript(fixedSlides),
+      };
+    });
+    setStatusBanner('Higiene tipográfica aplicada (espaços e pontuação ajustados).');
+  }, []);
+
+  const handleRewriteSingleCopySlide = useCallback(
+    async (slideNumber: number, intent: CopySlideRewriteIntent) => {
+      if (!copyResult) return;
+      setRewritingCopySlideNumber(slideNumber);
+      setCopyError(null);
+      setStatusBanner(`Reescrevendo Slide ${String(slideNumber).padStart(2, '0')} com precisão editorial...`);
+
+      try {
+        const response = await apiFetch('/api/copy/rewrite-slide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            briefing,
+            slides: copyResult.slides,
+            slideNumber,
+            intent,
+            directorConfig: copyDirectorConfig,
+          }),
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.updatedSlide) {
+          const message =
+            typeof data.error === 'string' && data.error.trim()
+              ? data.error
+              : 'Não foi possível reescrever o slide agora.';
+          setCopyError(message);
+          setStatusBanner(message);
+          return;
+        }
+
+        setCopyResult((prev) => {
+          if (!prev) return prev;
+          const nextSlides = prev.slides.map((s) =>
+            s.slideNumber === slideNumber ? data.updatedSlide : s
+          );
+          return {
+            ...prev,
+            slides: nextSlides,
+            numberedScript: formatNumberedCopyScript(nextSlides),
+          };
+        });
+        setStatusBanner(`Slide ${String(slideNumber).padStart(2, '0')} reescrito preservando a coesão do carrossel!`);
+      } catch {
+        const message = 'Erro de rede ao reescrever o slide.';
+        setCopyError(message);
+        setStatusBanner(message);
+      } finally {
+        setRewritingCopySlideNumber(null);
+      }
+    },
+    [briefing, copyDirectorConfig, copyResult]
+  );
+
+  const handleApplyCopyHookVariant = useCallback((variant: CopyHookVariant) => {
+    setCopyResult((prev) => {
+      if (!prev || prev.slides.length === 0) return prev;
+      const nextSlides = prev.slides.map((s, idx) =>
+        idx === 0
+          ? {
+              ...s,
+              kicker: variant.kicker,
+              headline: variant.headline,
+              body: variant.body,
+            }
+          : s
+      );
+      return {
+        ...prev,
+        slides: nextSlides,
+        numberedScript: formatNumberedCopyScript(nextSlides),
+      };
+    });
+    setStatusBanner(`Gancho "${variant.angleLabel}" aplicado na Capa (Slide 01)!`);
+  }, []);
+
+  const handleUpdateCopyEditorialCaption = useCallback((editorialCaption: string) => {
+    setCopyResult((prev) => (prev ? { ...prev, editorialCaption } : prev));
+  }, []);
 
   const handleUpdateCopySlide = useCallback(
     (
@@ -3246,22 +3859,25 @@ export default function App() {
   );
 
   const handleApplyCopyToCarousel = useCallback(
-    (copySlides: CopyCopilotSlide[]) => {
+    (copySlides: CopyCopilotSlide[], editorialCaption?: string) => {
       recordUndoSnapshot();
       setDecisionReport(null);
       setLastOptimizationSummary(null);
       setCarouselResult((prev) => {
         const mergedSlides = mergeCopyIntoCarouselSlides(prev.slides, copySlides, briefing);
-        const freshCaption = [
-          mergedSlides[0]?.headline || briefing.theme,
-          '',
-          ...mergedSlides.slice(1, -1).map((s, idx) => `0${idx + 1}. ${s.headline}`),
-          '',
-          briefing.cta || mergedSlides[mergedSlides.length - 1]?.body || '',
-          `Siga ${briefing.profileHandle || '@maestrosdaia'} para acompanhar os próximos conteúdos.`,
-        ]
-          .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
-          .join('\n');
+        const freshCaption =
+          typeof editorialCaption === 'string' && editorialCaption.trim()
+            ? editorialCaption.trim()
+            : [
+                mergedSlides[0]?.headline || briefing.theme,
+                '',
+                ...mergedSlides.slice(1, -1).map((s, idx) => `0${idx + 1}. ${s.headline}`),
+                '',
+                briefing.cta || mergedSlides[mergedSlides.length - 1]?.body || '',
+                `Siga ${briefing.profileHandle || '@maestrosdaia'} para acompanhar os próximos conteúdos.`,
+              ]
+                .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+                .join('\n');
         return {
           ...prev,
           title: briefing.theme || prev.title,
@@ -3270,7 +3886,7 @@ export default function App() {
         };
       });
       setStatusBanner(
-        `Copy dos ${copySlides.length} slides aplicada mantendo suas fotos e tipografia!`
+        `Copy dos ${copySlides.length} slides e legenda editorial aplicadas mantendo suas fotos e tipografia!`
       );
       setActiveStep('studio');
     },
@@ -3331,6 +3947,7 @@ export default function App() {
           })),
           creativeDirection: designBrief,
           specialtyFocus: designSpecialty,
+          directorConfig: designDirectorConfig,
         }),
       });
       const data = await res.json();
@@ -3358,17 +3975,125 @@ export default function App() {
     briefing,
     carouselResult.slides,
     designBrief,
+    designDirectorConfig,
     designSpecialty,
     handleApplyDesignPlan,
     speakText,
     voiceEnabled,
   ]);
 
+  const handleChangeDesignDirectorConfig = useCallback(
+    (patch: Partial<DesignDirectorConfig>) => {
+      setDesignDirectorConfig((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
+
   const handleUpdateDesignPlan = useCallback((nextPlan: DesignCopilotPlan) => {
     setDesignPlan(nextPlan);
     setIsDesignPlanApplied(true);
     setTypography((prev) => buildTypographyFromDesignPlan(prev, nextPlan));
   }, []);
+
+  const handleApplyDesignConceptVariant = useCallback(
+    (variant: DesignConceptVariant) => {
+      if (!designPlan) return;
+      recordUndoSnapshot();
+      const switched = applyConceptVariantToDesignPlan(designPlan, variant);
+      handleUpdateDesignPlan(switched);
+      setStatusBanner(
+        `Conceito ${variant.id} ("${variant.conceptName}") aplicado com tipografia e contraste WCAG validados.`
+      );
+    },
+    [designPlan, handleUpdateDesignPlan, recordUndoSnapshot]
+  );
+
+  const handleAutoFixDesignHeuristics = useCallback(() => {
+    if (!designPlan) return;
+    recordUndoSnapshot();
+    const fixed = autoFixDesignPlanHeuristics(
+      designPlan,
+      carouselResult.slides,
+      briefing.imageFormat
+    );
+    handleUpdateDesignPlan(fixed);
+    setStatusBanner(
+      'Auditoria heurística calibrada: contraste WCAG, escala tipográfica, destaques e ritmo visual ajustados.'
+    );
+  }, [briefing.imageFormat, carouselResult.slides, designPlan, handleUpdateDesignPlan, recordUndoSnapshot]);
+
+  const handleRedesignSingleDesignSlide = useCallback(
+    async (slideNumber: number, tactic: SlideDesignTacticId) => {
+      if (!designPlan) return;
+      const targetSlide = carouselResult.slides.find((s) => s.slideNumber === slideNumber);
+      if (!targetSlide) return;
+
+      setRedesigningDesignSlideNumber(slideNumber);
+      setDesignError(null);
+      setStatusBanner(`Redesenhando composição do Slide ${slideNumber} com IA...`);
+
+      try {
+        const res = await apiFetch('/api/design/redesign-slide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            briefing: { ...briefing, globalBackgroundImageDataUrl: null },
+            slide: {
+              slideNumber: targetSlide.slideNumber,
+              kicker: targetSlide.kicker,
+              headline: targetSlide.headline,
+              body: targetSlide.body,
+            },
+            tactic,
+            artDirectionName: designPlan.artDirectionName,
+            artMovementId: designPlan.artMovementId || designDirectorConfig.artMovementId,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.override) {
+          const msg = data?.error || `Não foi possível redesenhar o Slide ${slideNumber}.`;
+          setDesignError(msg);
+          setStatusBanner(msg);
+          return;
+        }
+
+        const nextOverride = data.override as SlideDesignOverride;
+        recordUndoSnapshot();
+        setDesignPlan((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            slideOverrides: prev.slideOverrides.map((ov) =>
+              ov.slideNumber === slideNumber
+                ? { ...ov, ...nextOverride, slideNumber }
+                : ov
+            ),
+          };
+        });
+        setIsDesignPlanApplied(true);
+        setCarouselResult((prev) => ({
+          ...prev,
+          slides: prev.slides.map((s) =>
+            s.slideNumber === slideNumber
+              ? {
+                  ...s,
+                  visualPrompt: nextOverride.visualPrompt || s.visualPrompt,
+                  designTip: nextOverride.designRationale || s.designTip,
+                }
+              : s
+          ),
+        }));
+        setStatusBanner(`Slide ${slideNumber} redesenhado com nova composição e destaque.`);
+      } catch {
+        const msg = `Erro de rede ao redesenhar o Slide ${slideNumber}.`;
+        setDesignError(msg);
+        setStatusBanner(msg);
+      } finally {
+        setRedesigningDesignSlideNumber(null);
+      }
+    },
+    [briefing, carouselResult.slides, designDirectorConfig.artMovementId, designPlan, recordUndoSnapshot]
+  );
 
   const handleUpdateSlideDesign = useCallback(
     (slideNumber: number, patch: Partial<SlideDesignOverride>) => {
@@ -3391,6 +4116,90 @@ export default function App() {
     setIsDesignPlanApplied(false);
     setStatusBanner('Visual padrão do estúdio restaurado.');
   }, [recordUndoSnapshot]);
+
+  // Briefing Intelligence Studio Handlers (AI Architect + Heuristic Calibration + Safe Rollback)
+  const handleApplyBriefingIntelligencePatch = useCallback(
+    (patch: Partial<CarouselBriefing>, label: string) => {
+      recordUndoSnapshot();
+      setBriefingRollbackSnapshot(briefing);
+      setBriefing((prev) => ({
+        ...prev,
+        ...patch,
+      }));
+      setStatusBanner(`${label} aplicado ao briefing com sucesso.`);
+    },
+    [briefing, recordUndoSnapshot]
+  );
+
+  const handleRollbackBriefingIntelligence = useCallback(() => {
+    if (!briefingRollbackSnapshot) return;
+    setBriefing(briefingRollbackSnapshot);
+    setBriefingRollbackSnapshot(null);
+    setStatusBanner('Briefing anterior restaurado com segurança.');
+  }, [briefingRollbackSnapshot]);
+
+  const handleGenerateBriefingArchitect = useCallback(
+    async (params: {
+      rawIdea: string;
+      referenceText: string;
+      funnelStage: BriefingFunnelStage;
+    }) => {
+      const idea = params.rawIdea.trim() || briefing.theme.trim();
+      if (idea.length < 4 && params.referenceText.trim().length < 15) {
+        const msg =
+          'Informe uma ideia inicial ou cole um texto-base para o Arquiteto de Briefing estruturar seu projeto.';
+        setBriefingArchitectError(msg);
+        setStatusBanner(msg);
+        return;
+      }
+
+      setIsArchitectingBriefing(true);
+      setBriefingArchitectError(null);
+      setStatusBanner('Arquiteto de Briefing IA estruturando tese, matriz estratégica e 3 ângulos...');
+
+      try {
+        const res = await apiFetch('/api/briefing/architect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rawIdea: idea,
+            referenceText: params.referenceText,
+            funnelStage: params.funnelStage,
+            briefing: { ...briefing, globalBackgroundImageDataUrl: null },
+            cognitiveContext: activeCognitiveMatrix.serverPromptDirective,
+            brandDnaContext: activeBrandDna
+              ? {
+                  brandName: activeBrandDna.marca.nome,
+                  voiceTone: activeBrandDna.dna.tom_de_voz,
+                  visualTone: activeBrandDna.estilo_visual.tom,
+                }
+              : null,
+          }),
+        });
+        const data = await res.json();
+
+        if (!res.ok || !data?.architect) {
+          const msg = data?.error || 'Não foi possível arquitetar o briefing agora.';
+          setBriefingArchitectError(msg);
+          setStatusBanner(msg);
+          return;
+        }
+
+        const architect = data.architect as BriefingArchitectResult;
+        setBriefingArchitectResult(architect);
+        setStatusBanner(
+          `Briefing arquitetado (${architect.domainLabel}) com 3 ângulos A/B/C prontos para aplicar.`
+        );
+      } catch {
+        const msg = 'Erro de rede ao acionar o Arquiteto de Briefing IA.';
+        setBriefingArchitectError(msg);
+        setStatusBanner(msg);
+      } finally {
+        setIsArchitectingBriefing(false);
+      }
+    },
+    [activeBrandDna, briefing, activeCognitiveMatrix.serverPromptDirective]
+  );
 
   // Derived Editorial Progress & Step Specs
   const editorialProgress = useMemo(
@@ -3618,6 +4427,164 @@ export default function App() {
           </div>
         )}
 
+        {/* Cross-Copilot Editorial Hierarchy Handoff Banner (Audit → Briefing / Copy / Design / Studio) */}
+        {activeAuditHandoff && activeStep === activeAuditHandoff.targetStep && (
+          <section
+            aria-label="Diretrizes recebidas da Auditoria"
+            className="bg-slate-900 border border-amber-400/45 rounded-xl p-4 space-y-3"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+                  <span className="text-amber-400 font-semibold uppercase tracking-wider">
+                    Sincronização da Auditoria · {activeAuditHandoff.stageLabel}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="text-slate-300">{activeAuditHandoff.copilotName}</span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span
+                    className={`tabular-nums font-semibold ${
+                      activeAuditHandoff.stageScore >= 85
+                        ? 'text-emerald-400'
+                        : activeAuditHandoff.stageScore >= 70
+                        ? 'text-amber-300'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    Etapa {activeAuditHandoff.stageScore}% · Composto {activeAuditHandoff.compositeAuditScore.toFixed(1)}%
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Perfil ativo: <span className="text-slate-100 font-medium">{activeAuditHandoff.profileLabel}</span>.
+                  {activeAuditHandoff.targetStep === 'copy' ||
+                  activeAuditHandoff.targetStep === 'design'
+                    ? ' As diretrizes já foram injetadas no campo de contexto deste copiloto.'
+                    : ' Execute os ajustes abaixo e retorne à Auditoria para validar a evolução.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeAuditHandoff.targetStep === 'briefing' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleGenerateBriefingArchitect({
+                        rawIdea: briefing.theme || briefing.objective || 'Carrossel estratégico',
+                        referenceText: activeAuditHandoff.promptInjectionText,
+                        funnelStage: 'meio_autoridade',
+                      })
+                    }
+                    disabled={isArchitectingBriefing}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    {isArchitectingBriefing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>Recalibrar Briefing com IA</span>
+                  </button>
+                )}
+
+                {activeAuditHandoff.targetStep === 'copy' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleProofreadCopyCopilot}
+                      disabled={isProofreadingCopy || isGeneratingCopy}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-400 text-slate-950 hover:bg-emerald-300 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      {isProofreadingCopy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>Revisar Copy com IA</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleGenerateCopyCopilot}
+                      disabled={isGeneratingCopy || isProofreadingCopy}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      {isGeneratingCopy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      <span>Gerar Copy com Diretrizes</span>
+                    </button>
+                  </>
+                )}
+
+                {activeAuditHandoff.targetStep === 'design' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleAutoFixDesignHeuristics}
+                      disabled={isGeneratingDesign}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-400 text-slate-950 hover:bg-emerald-300 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      <span>Corrigir Heurísticas Visuais</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleGenerateDesignCopilot}
+                      disabled={isGeneratingDesign}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      {isGeneratingDesign ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      <span>Regerar Arte com Diretrizes</span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveStep('audit');
+                    if (typeof window !== 'undefined') {
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-950 text-slate-200 border border-slate-700 hover:border-amber-400/60 hover:text-amber-300 transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Voltar à Auditoria</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAuditHandoff(null)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                >
+                  Concluir
+                </button>
+              </div>
+            </div>
+
+            {activeAuditHandoff.directives.length > 0 && (
+              <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                {activeAuditHandoff.directives.slice(0, 4).map((dir, idx) => (
+                  <li
+                    key={`${activeAuditHandoff.targetStep}-dir-${idx}`}
+                    className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-[11px] text-slate-300 leading-relaxed"
+                  >
+                    <span className="font-mono text-amber-400 mr-1.5">
+                      {String(idx + 1).padStart(2, '0')}.
+                    </span>
+                    {dir}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
         {/* ============================================================
             ETAPA 1: BRIEFING ESTRATÉGICO
            ============================================================ */}
@@ -3633,12 +4600,26 @@ export default function App() {
               onNotify={setStatusBanner}
             />
 
+            <BriefingIntelligenceStudio
+              briefing={briefing}
+              architectResult={briefingArchitectResult}
+              isArchitecting={isArchitectingBriefing}
+              architectError={briefingArchitectError}
+              hasRollback={Boolean(briefingRollbackSnapshot)}
+              onGenerateArchitect={handleGenerateBriefingArchitect}
+              onApplyBriefingPatch={handleApplyBriefingIntelligencePatch}
+              onRollbackBriefing={handleRollbackBriefingIntelligence}
+              onNotify={setStatusBanner}
+            />
+
             <AdaptiveEditorialSystemPanel
               briefing={briefing}
               slides={carouselResult.slides}
               caption={carouselResult.caption}
               hashtags={carouselResult.hashtags}
               typography={typography}
+              planningOverrides={planningOverrides}
+              onChangePlanningOverrides={handleChangePlanningOverrides}
               onUpdateBriefing={(patch) => setBriefing((prev) => ({ ...prev, ...patch }))}
               onNotify={setStatusBanner}
             />
@@ -3646,19 +4627,61 @@ export default function App() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <section
               id="briefing"
-              className="lg:col-span-8 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-6 space-y-5"
+              className="lg:col-span-8 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-6 space-y-6"
             >
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <div>
-                  <h2 className="text-base sm:text-lg font-semibold text-slate-100">
-                    Definição Estratégica do Projeto
-                  </h2>
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <Sliders className="w-4 h-4 text-amber-400 shrink-0" />
+                    <h2 className="text-base sm:text-lg font-semibold text-slate-100">
+                      Mesa de Definição Estratégica do Briefing
+                    </h2>
+                  </div>
                   <p className="text-xs text-slate-400">
-                    Clique em &ldquo;IA Sugerir&rdquo; em qualquer campo para abrir o Mentor IA com ideias prontas e voz.
+                    Organizada em 3 capítulos editoriais — clique em &ldquo;IA Sugerir&rdquo; em qualquer campo para acionar o Mentor IA com voz.
                   </p>
                 </div>
-                <Sliders className="w-4 h-4 text-amber-400 shrink-0" />
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {liveBriefingAudit.autoFixableCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleAutoFixLiveBriefing}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-400/15 text-amber-200 border border-amber-400/40 hover:bg-amber-400 hover:text-slate-950 transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Calibrar ({liveBriefingAudit.autoFixableCount})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleCopyBriefingMarkdown}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-slate-950 text-slate-200 border border-slate-800 hover:border-slate-600 transition-colors cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Copiar .MD</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBriefingMarkdown}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-slate-950 text-slate-200 border border-slate-800 hover:border-slate-600 transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Baixar .MD</span>
+                  </button>
+                </div>
               </div>
+
+              {/* CAPÍTULO 01: TESE, CANAL & FORMATO */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-amber-400">
+                    01 · Tese Central, Canal &amp; Formato
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                    {briefing.theme.trim().length} caracteres
+                  </span>
+                </div>
 
               {/* Tema */}
               <div className="space-y-1.5">
@@ -3682,6 +4705,27 @@ export default function App() {
                   placeholder="Ex: 5 Estratégias com IA para Dobrar suas Vendas no WhatsApp e Instagram"
                   className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
                 />
+                {liveBriefingAudit.extractedPromiseNumber !== null &&
+                  briefing.slideCount < Math.min(12, liveBriefingAudit.extractedPromiseNumber + 2) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-500/10 border border-amber-500/35 rounded-lg px-3 py-2 text-[11px] text-amber-200">
+                      <span>
+                        Promessa de <strong>{liveBriefingAudit.extractedPromiseNumber} itens</strong> detectada — recomendamos{' '}
+                        <strong>{Math.min(12, liveBriefingAudit.extractedPromiseNumber + 2)} slides</strong> (1 ideia por slide + capa + fechamento).
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBriefing((prev) => ({
+                            ...prev,
+                            slideCount: Math.min(12, (liveBriefingAudit.extractedPromiseNumber || 4) + 2),
+                          }))
+                        }
+                        className="px-2.5 py-1 rounded-md bg-amber-400 text-slate-950 font-semibold hover:bg-amber-300 transition-colors cursor-pointer shrink-0"
+                      >
+                        Ajustar para {Math.min(12, liveBriefingAudit.extractedPromiseNumber + 2)} slides
+                      </button>
+                    </div>
+                  )}
               </div>
 
               {/* Plataforma */}
@@ -3791,7 +4835,38 @@ export default function App() {
                     );
                   })}
                 </div>
+                {!isFormatCompatibleWithPlatform(briefing.platform, briefing.imageFormat) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-500/10 border border-amber-500/35 rounded-lg px-3 py-2 text-[11px] text-amber-200">
+                    <span>
+                      O formato atual não é o padrão nativo de <strong>{currentPlatformSpec.name.split('(')[0].trim()}</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBriefing((prev) => ({
+                          ...prev,
+                          imageFormat: currentPlatformSpec.recommendedFormat,
+                        }))
+                      }
+                      className="px-2.5 py-1 rounded-md bg-amber-400 text-slate-950 font-semibold hover:bg-amber-300 transition-colors cursor-pointer shrink-0"
+                    >
+                      Usar formato recomendado
+                    </button>
+                  </div>
+                )}
               </div>
+              </div>
+
+              {/* CAPÍTULO 02: DIREÇÃO ESTRATÉGICA, VOZ & AUDIÊNCIA */}
+              <div className="space-y-4 border-t border-slate-800/80 pt-5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-amber-400">
+                    02 · Direção Estratégica, Voz &amp; Audiência
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {activeStrategyPack.domainLabel}
+                  </span>
+                </div>
 
               {/* Barra de Inteligência Estratégica Coerente ao Tema (Objetivo, Tom, Público & CTA) */}
               <div
@@ -3978,6 +5053,18 @@ export default function App() {
                   }
                 />
               </div>
+              </div>
+
+              {/* CAPÍTULO 03: ARQUITETURA NARRATIVA, CONVERSÃO & ASSINATURA */}
+              <div className="space-y-4 border-t border-slate-800/80 pt-5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-amber-400">
+                    03 · Arquitetura Narrativa, Conversão &amp; Assinatura
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                    {briefing.slideCount} slides
+                  </span>
+                </div>
 
               {/* CTA + @ Perfil + Modelo de Roteiro */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
@@ -4056,9 +5143,10 @@ export default function App() {
                   ))}
                 </select>
               </div>
+              </div>
             </section>
 
-            {/* Right Sticky Live Cover Preview & Launch Card */}
+            {/* Right Sticky Live Cover Preview, Executive Readiness & Launch Card */}
             <aside className="lg:col-span-4 lg:sticky lg:top-20 space-y-4">
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3.5">
                 <div className="flex items-center justify-between text-xs">
@@ -4106,6 +5194,148 @@ export default function App() {
                   Ou avançar para Etapa 2: Roteiro &amp; Copy →
                 </button>
               </div>
+
+              {/* Executive Briefing Readiness & Live 6-Layer Cognitive X-Ray */}
+              <div
+                aria-label="Raio-X Executivo do Briefing"
+                className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-100">
+                      Raio-X Executivo do Briefing
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {liveBriefingAudit.readinessLabel}
+                    </div>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <span
+                      className={`text-lg font-bold ${
+                        liveBriefingAudit.score >= 85
+                          ? 'text-emerald-400'
+                          : liveBriefingAudit.score >= 65
+                          ? 'text-amber-300'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {liveBriefingAudit.score}
+                    </span>
+                    <span className="text-[11px] text-slate-500">/100</span>
+                  </div>
+                </div>
+
+                <div className="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden">
+                  <div
+                    className={`h-full transition-all ${
+                      liveBriefingAudit.score >= 85
+                        ? 'bg-emerald-400'
+                        : liveBriefingAudit.score >= 65
+                        ? 'bg-amber-400'
+                        : 'bg-rose-400'
+                    }`}
+                    style={{ width: `${Math.max(8, Math.min(100, liveBriefingAudit.score))}%` }}
+                  />
+                </div>
+
+                {/* Live Cognitive Calibration Sync Summary */}
+                <div className="bg-slate-950/90 border border-slate-800/90 rounded-xl p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-amber-300">
+                      {planningOverrides.autoSyncMode
+                        ? 'Calibragem Automática Ativa'
+                        : 'Calibragem Manual Ativa'}
+                    </span>
+                    {!planningOverrides.autoSyncMode && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleChangePlanningOverrides({
+                            autoSyncMode: true,
+                            familiarityOverride: 'auto',
+                            sensitivityOverride: 'auto',
+                            timelinessOverride: 'auto',
+                            cognitiveFocus: 'auto',
+                          })
+                        }
+                        className="text-[10px] font-semibold text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                      >
+                        Reativar Auto
+                      </button>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-300 leading-snug">
+                    {getFamiliarityOption(activeEditorialContextProfile.familiarity).shortLabel} ·{' '}
+                    {getSensitivityOption(activeEditorialContextProfile.sensitivity).shortLabel} ·{' '}
+                    {getTimelinessOption(activeEditorialContextProfile.timeliness).shortLabel}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    6 camadas cognitivas sincronizadas ({activeCognitiveMatrix.focusLabel})
+                  </div>
+                </div>
+
+                {/* 7-Point Completeness Checklist */}
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  {[
+                    { label: 'Tema / Tese', ok: briefing.theme.trim().length >= 8 },
+                    {
+                      label: 'Canal & Formato',
+                      ok: isFormatCompatibleWithPlatform(briefing.platform, briefing.imageFormat),
+                    },
+                    { label: 'Objetivo', ok: briefing.objective.trim().length >= 6 },
+                    { label: 'Tom de Voz', ok: briefing.tone.trim().length >= 4 },
+                    { label: 'Público-alvo', ok: briefing.targetAudience.trim().length >= 6 },
+                    { label: 'Chamada (CTA)', ok: briefing.cta.trim().length >= 6 },
+                    { label: 'Modelo Narrativo', ok: Boolean(briefing.scriptModel) },
+                    { label: 'Assinatura', ok: briefing.profileHandle.trim().length >= 2 },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className={`flex items-center gap-1.5 px-2 py-1 rounded-md border ${
+                        item.ok
+                          ? 'bg-slate-950/70 border-slate-800 text-slate-200'
+                          : 'bg-amber-500/5 border-amber-500/30 text-amber-200'
+                      }`}
+                    >
+                      <Check
+                        className={`w-3 h-3 shrink-0 ${
+                          item.ok ? 'text-emerald-400' : 'text-amber-400 opacity-50'
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {liveBriefingAudit.autoFixableCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleAutoFixLiveBriefing}
+                    className="w-full py-2 px-3 rounded-lg bg-amber-400/15 hover:bg-amber-400 text-amber-200 hover:text-slate-950 border border-amber-400/40 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Auto-Corrigir {liveBriefingAudit.autoFixableCount} Pendência(s) do Briefing
+                  </button>
+                )}
+
+                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={handleCopyBriefingMarkdown}
+                    className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Copiar .MD</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBriefingMarkdown}
+                    className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Baixar .MD</span>
+                  </button>
+                </div>
+              </div>
             </aside>
             </div>
           </div>
@@ -4119,11 +5349,21 @@ export default function App() {
             <CopyCopilotPanel
               briefing={briefing}
               summary={copySummary}
+              directorConfig={copyDirectorConfig}
               copyResult={copyResult}
               isGenerating={isGeneratingCopy}
+              isProofreading={isProofreadingCopy}
+              rewritingSlideNumber={rewritingCopySlideNumber}
               error={copyError}
               onChangeSummary={setCopySummary}
+              onChangeDirectorConfig={handleChangeCopyDirectorConfig}
               onGenerateCopy={handleGenerateCopyCopilot}
+              onProofreadCopy={handleProofreadCopyCopilot}
+              onApplyProofreadCorrections={handleApplyProofreadCorrections}
+              onApplySafeTypographyFixes={handleApplySafeCopyTypographyFixes}
+              onRewriteSingleSlide={handleRewriteSingleCopySlide}
+              onApplyHookVariant={handleApplyCopyHookVariant}
+              onUpdateEditorialCaption={handleUpdateCopyEditorialCaption}
               onUpdateCopySlide={handleUpdateCopySlide}
               onApplyCopyToCarousel={handleApplyCopyToCarousel}
               onSpeakText={speakText}
@@ -4463,16 +5703,22 @@ export default function App() {
               slides={carouselResult.slides}
               creativeDirection={designBrief}
               specialtyFocus={designSpecialty}
+              directorConfig={designDirectorConfig}
               designPlan={designPlan}
               isApplied={isDesignPlanApplied}
               isGenerating={isGeneratingDesign}
+              redesigningSlideNumber={redesigningDesignSlideNumber}
               error={designError}
               onChangeCreativeDirection={setDesignBrief}
               onChangeSpecialtyFocus={setDesignSpecialty}
+              onChangeDirectorConfig={handleChangeDesignDirectorConfig}
               onGenerateDesign={handleGenerateDesignCopilot}
               onUpdateDesignPlan={handleUpdateDesignPlan}
               onUpdateSlideDesign={handleUpdateSlideDesign}
               onApplyDesignPlan={(plan, goStudio) => handleApplyDesignPlan(plan, goStudio)}
+              onApplyConceptVariant={handleApplyDesignConceptVariant}
+              onAutoFixHeuristics={handleAutoFixDesignHeuristics}
+              onRedesignSlide={handleRedesignSingleDesignSlide}
               onResetDesignPlan={handleResetDesignPlan}
               onSpeakText={speakText}
             />
@@ -4540,9 +5786,24 @@ export default function App() {
             onClearLocalImageFromSlide={handleClearLocalImageFromSlide}
             onClearLocalImageFromAllSlides={handleClearLocalImageFromAllSlides}
             onAddSlide={handleAddSlide}
+            onAddSlideFromArchetype={handleAddSlideFromArchetype}
             onDuplicateSlide={handleDuplicateSlide}
             onDeleteSlide={handleDeleteSlide}
             onMoveSlide={handleMoveSlide}
+            onReorderSlides={handleReorderSlides}
+            onPolishSlideWithAI={handlePolishStudioSlideWithAI}
+            polishingStudioSlideId={polishingStudioSlideId}
+            lastStudioPolishRationale={lastStudioPolishRationale}
+            onFindAndReplaceInDeck={handleFindAndReplaceInDeck}
+            onStandardizeKickers={handleStandardizeKickers}
+            onUpdateCaptionAndHashtags={handleUpdateCaptionAndHashtags}
+            onUpdateBriefingVisuals={handleUpdateBriefingVisuals}
+            canUndo={historyState.past.length > 0}
+            canRedo={historyState.future.length > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            cognitiveSyncLabel={`${getFamiliarityOption(activeEditorialContextProfile.familiarity).shortLabel} · ${getSensitivityOption(activeEditorialContextProfile.sensitivity).shortLabel} · ${getTimelinessOption(activeEditorialContextProfile.timeliness).shortLabel}`}
+            onNotify={setStatusBanner}
             onDownloadSingleSlide={handleDownloadSingleSlide}
             onDownloadAllAsZip={handleDownloadAllAsZip}
             onDownloadAllPngsDirect={handleDownloadAllPngsDirect}
@@ -4573,6 +5834,11 @@ export default function App() {
               briefing={briefing}
               slides={carouselResult.slides}
               caption={carouselResult.caption}
+              hashtags={carouselResult.hashtags}
+              typography={typography}
+              designPlan={isDesignPlanApplied ? designPlan : null}
+              cognitiveContext={activeCognitiveMatrix.serverPromptDirective}
+              cognitiveSummaryLabel={`${getFamiliarityOption(activeEditorialContextProfile.familiarity).shortLabel} · ${getSensitivityOption(activeEditorialContextProfile.sensitivity).shortLabel} · ${getTimelinessOption(activeEditorialContextProfile.timeliness).shortLabel}`}
               slideCount={carouselResult.slides.length}
               hasGlobalBackgroundImage={Boolean(briefing.globalBackgroundImageDataUrl)}
               onEvaluate={handleEvaluateCarouselDecisions}
@@ -4582,6 +5848,9 @@ export default function App() {
               onRollbackAudit={handleRollbackAuditOptimization}
               onRevertSingleComparisonSlide={handleRevertSingleComparisonSlide}
               onApplyHookAlternative={handleApplyHookAlternative}
+              onApplySurgicalPatch={handleApplyAuditSurgicalPatch}
+              onApplyAiSlideFix={handleApplyAuditAiSlideFix}
+              onDispatchAuditHandoff={handleDispatchAuditHandoff}
               onSpeakText={speakText}
               onJumpToEditSlide={handleJumpToEditSlide}
               onNotify={setStatusBanner}

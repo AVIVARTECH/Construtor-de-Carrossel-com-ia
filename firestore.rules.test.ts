@@ -59,12 +59,15 @@ test('firestore.rules enforces all Eight Pillars and guards every collection dec
   assert.ok(RULES_TEXT.includes("id.matches('^[a-zA-Z0-9_\\\\-]+$')"));
   assert.ok(RULES_TEXT.includes("c.matches('^#[0-9a-fA-F]{3,8}$')"));
   assert.ok(RULES_TEXT.includes("url.matches('^https://.*')"));
-  // 9 & 10: Volumetric string limits, base64 blocking, and complete per-element array guarding
-  assert.ok(RULES_TEXT.includes('c.slides.size() >= 2 && c.slides.size() <= 12 && c.slides[0] is map'));
+  // 9 & 10: Volumetric string limits, base64 blocking, and O(1) array guarding within Firestore's 1,000-expression cap
+  assert.ok(RULES_TEXT.includes('c.slides is list && c.slides.size() >= 2 && c.slides.size() <= 12'));
   assert.ok(RULES_TEXT.includes('function isValidSlideMap(s)'));
-  assert.ok(RULES_TEXT.includes('isValidSlideAt(c.slides, 11)'));
-  assert.ok(RULES_TEXT.includes('c.hashtags.size() <= 30'));
-  assert.ok(RULES_TEXT.includes('isValidHashtagAt(c.hashtags, 29)'));
+  assert.ok(RULES_TEXT.includes('isValidSlideMap(c.slides[0])'));
+  assert.ok(RULES_TEXT.includes('c.hashtags is list && c.hashtags.size() <= 30'));
+  assert.ok(RULES_TEXT.includes('c.hashtags[0] is string && c.hashtags[0].size() >= 1 && c.hashtags[0].size() <= 60'));
+  // Guard against expression-limit regressions (Firestore aborts > 1,000 expressions with PERMISSION_DENIED)
+  assert.ok(!RULES_TEXT.includes('isValidSlideAt('), 'Unrolled per-slide helpers exceed Firestore 1,000-expression limit');
+  assert.ok(!RULES_TEXT.includes('isValidHashtagAt('), 'Unrolled per-hashtag helpers exceed Firestore 1,000-expression limit');
   assert.ok(RULES_TEXT.includes('data.designPlan.keys().size() <= 30'));
   assert.ok(RULES_TEXT.includes('data.defaultPlacement.keys().size() <= 20'));
   assert.ok(RULES_TEXT.includes("(!('globalBackgroundImageDataUrl' in b) || b.globalBackgroundImageDataUrl == null)"));

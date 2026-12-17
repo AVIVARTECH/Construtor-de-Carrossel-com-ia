@@ -30,6 +30,12 @@ import {
   type AuditBeforeAfterComparison,
 } from '../utils/decisionLogic';
 import type { CarouselBriefing, SlideItem } from '../utils/carouselLogic';
+import type { TypographySettings } from '../utils/typographyLogic';
+import type { DesignCopilotPlan } from '../utils/designCopilotLogic';
+import type {
+  AuditHandoffPacket,
+  SurgicalAuditFixPatch,
+} from '../utils/multidisciplinaryAuditEngine';
 import {
   analyzeCarouselHeuristics,
   type CarouselQualityMeta,
@@ -38,6 +44,7 @@ import {
 import { AuditExportShareBar } from './AuditExportShareBar';
 import { AuditBeforeAfterPanel } from './AuditBeforeAfterPanel';
 import { UnderstandableAuditOverview } from './UnderstandableAuditOverview';
+import { MultidisciplinaryAuditStudio } from './MultidisciplinaryAuditStudio';
 
 interface CarouselDecisionAuditPanelProps {
   report: CarouselDecisionReport | null;
@@ -54,6 +61,11 @@ interface CarouselDecisionAuditPanelProps {
   briefing?: CarouselBriefing;
   slides?: SlideItem[];
   caption?: string;
+  hashtags?: string[];
+  typography?: TypographySettings;
+  designPlan?: DesignCopilotPlan | null;
+  cognitiveContext?: string;
+  cognitiveSummaryLabel?: string;
   slideCount: number;
   hasGlobalBackgroundImage: boolean;
   onEvaluate: () => void;
@@ -63,6 +75,13 @@ interface CarouselDecisionAuditPanelProps {
   onRollbackAudit?: () => void;
   onRevertSingleComparisonSlide?: (slideId: string) => void;
   onApplyHookAlternative?: (hook: HookAlternative) => void;
+  onApplySurgicalPatch?: (patch: SurgicalAuditFixPatch) => void;
+  onApplyAiSlideFix?: (
+    slideId: string,
+    fixedFields: Pick<SlideItem, 'kicker' | 'headline' | 'body' | 'visualPrompt' | 'designTip'>,
+    summary: string
+  ) => void;
+  onDispatchAuditHandoff?: (packet: AuditHandoffPacket) => void;
   onSpeakText: (text: string) => void;
   onJumpToEditSlide: (slideId: string) => void;
   onNotify?: (message: string) => void;
@@ -88,6 +107,11 @@ export const CarouselDecisionAuditPanel: React.FC<CarouselDecisionAuditPanelProp
   briefing,
   slides,
   caption = '',
+  hashtags = [],
+  typography,
+  designPlan = null,
+  cognitiveContext,
+  cognitiveSummaryLabel,
   slideCount,
   hasGlobalBackgroundImage,
   onEvaluate,
@@ -97,6 +121,9 @@ export const CarouselDecisionAuditPanel: React.FC<CarouselDecisionAuditPanelProp
   onRollbackAudit,
   onRevertSingleComparisonSlide,
   onApplyHookAlternative,
+  onApplySurgicalPatch,
+  onApplyAiSlideFix,
+  onDispatchAuditHandoff,
   onSpeakText,
   onJumpToEditSlide,
   onNotify,
@@ -262,6 +289,31 @@ export const CarouselDecisionAuditPanel: React.FC<CarouselDecisionAuditPanelProp
         onRetryServiceAction={onEvaluate}
         onJumpToEditSlide={onJumpToEditSlide}
       />
+
+      {/* Multidisciplinary 8D Mathematical, Logical, Design & Neural Audit Studio + Autonomous Fixes + Editorial Hierarchy Handoff */}
+      {briefing &&
+        slides &&
+        slides.length > 0 &&
+        typography &&
+        onApplySurgicalPatch &&
+        onApplyAiSlideFix && (
+          <MultidisciplinaryAuditStudio
+            briefing={briefing}
+            slides={slides}
+            caption={caption}
+            hashtags={hashtags}
+            typography={typography}
+            designPlan={designPlan}
+            decisionReport={report}
+            cognitiveContext={cognitiveContext}
+            cognitiveSummaryLabel={cognitiveSummaryLabel}
+            onApplySurgicalPatch={onApplySurgicalPatch}
+            onApplyAiSlideFix={onApplyAiSlideFix}
+            onDispatchAuditHandoff={onDispatchAuditHandoff}
+            onJumpToEditSlide={onJumpToEditSlide}
+            onNotify={onNotify}
+          />
+        )}
 
       {/* Live Mobile Scannability & Editorial Heuristic X-Ray (Deterministic Local Estimate) */}
       {heuristics && (

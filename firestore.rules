@@ -48,11 +48,10 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
 
-    // --- Validation Blueprints (Synchronized Verbatim with firebase-blueprint.json) ---
+    // --- Validation Blueprints (Synchronized with firebase-blueprint.json & well within Firestore's 1,000-expression cap) ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'photoUrl', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'createdAt', 'updatedAt'])
-        && isValidId(data.uid)
         && data.uid == userId
         && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -83,26 +82,7 @@ service cloud.firestore {
         ])
         && typo.headingFont is string && typo.headingFont.size() >= 1 && typo.headingFont.size() <= 120
         && typo.bodyFont is string && typo.bodyFont.size() >= 1 && typo.bodyFont.size() <= 120
-        && (!('headingWeight' in typo) || typo.headingWeight is number)
-        && (!('bodyWeight' in typo) || typo.bodyWeight is number)
-        && (!('headingSizeScale' in typo) || typo.headingSizeScale is number)
-        && (!('bodySizeScale' in typo) || typo.bodySizeScale is number)
-        && (!('lineHeightScale' in typo) || typo.lineHeightScale is number)
-        && (!('letterSpacingPx' in typo) || typo.letterSpacingPx is number)
-        && (!('textAlign' in typo) || (typo.textAlign is string && typo.textAlign.size() <= 16))
-        && (!('headingUppercase' in typo) || typo.headingUppercase is bool)
-        && (!('textShadowStrength' in typo) || typo.textShadowStrength is number)
-        && (!('useCustomTextColors' in typo) || typo.useCustomTextColors is bool)
-        && (!('useCustomBodyColor' in typo) || typo.useCustomBodyColor is bool)
-        && (!('headingColor' in typo) || isValidHexColor(typo.headingColor))
-        && (!('bodyColor' in typo) || isValidHexColor(typo.bodyColor))
-        && (!('accentColor' in typo) || isValidHexColor(typo.accentColor))
-        && (!('bodyEmphasisStyle' in typo) || (typo.bodyEmphasisStyle is string && typo.bodyEmphasisStyle.size() <= 40))
-        && (!('bodyHighlightColor' in typo) || isValidHexColor(typo.bodyHighlightColor))
-        && (!('tonality' in typo) || (
-          typo.tonality is map
-          && typo.tonality.keys().hasOnly(['hueShift', 'saturation', 'lightness', 'warmth', 'scrimOpacity'])
-        ));
+        && (!('tonality' in typo) || (typo.tonality is map && typo.tonality.keys().size() <= 5));
     }
 
     function isValidBriefingMap(b) {
@@ -116,20 +96,9 @@ service cloud.firestore {
         ])
         && b.theme is string && b.theme.size() <= 400
         && b.platform is string && b.platform.size() >= 1 && b.platform.size() <= 40
-        && b.slideCount is int && b.slideCount >= 2 && b.slideCount <= 12
-        && (!('objective' in b) || (b.objective is string && b.objective.size() <= 300))
-        && (!('tone' in b) || (b.tone is string && b.tone.size() <= 200))
-        && (!('targetAudience' in b) || (b.targetAudience is string && b.targetAudience.size() <= 300))
-        && (!('cta' in b) || (b.cta is string && b.cta.size() <= 250))
-        && (!('profileHandle' in b) || (b.profileHandle is string && b.profileHandle.size() <= 120))
-        && (!('imageFormat' in b) || (b.imageFormat is string && b.imageFormat.size() <= 60))
-        && (!('visualStyle' in b) || (b.visualStyle is string && b.visualStyle.size() <= 60))
-        && (!('overlayTextOnImage' in b) || b.overlayTextOnImage is bool)
-        && (!('scriptModel' in b) || (b.scriptModel is string && b.scriptModel.size() <= 80))
-        && (!('paletteId' in b) || (b.paletteId is string && b.paletteId.size() <= 60))
+        && b.slideCount is number && b.slideCount >= 2 && b.slideCount <= 12
         && (!('customColors' in b) || isValidCustomColorsMap(b.customColors))
-        && (!('globalBackgroundImageDataUrl' in b) || b.globalBackgroundImageDataUrl == null)
-        && (!('globalBackgroundImageName' in b) || b.globalBackgroundImageName == null || (b.globalBackgroundImageName is string && b.globalBackgroundImageName.size() <= 160));
+        && (!('globalBackgroundImageDataUrl' in b) || b.globalBackgroundImageDataUrl == null);
     }
 
     function isValidSlideMap(s) {
@@ -139,25 +108,14 @@ service cloud.firestore {
           'id', 'slideNumber', 'kicker', 'headline', 'body', 'visualPrompt', 'designTip',
           'customImageDataUrl', 'customImageName', 'textPlacement', 'ctaQrCode'
         ])
-        && isValidId(s.id)
-        && s.slideNumber is int && s.slideNumber >= 1 && s.slideNumber <= 12
+        && s.id is string && s.id.size() >= 1 && s.id.size() <= 128
+        && s.slideNumber is number && s.slideNumber >= 1 && s.slideNumber <= 12
         && s.kicker is string && s.kicker.size() <= 140
         && s.headline is string && s.headline.size() <= 300
         && s.body is string && s.body.size() <= 800
         && s.visualPrompt is string && s.visualPrompt.size() <= 500
         && s.designTip is string && s.designTip.size() <= 350
-        && (!('customImageDataUrl' in s) || s.customImageDataUrl == null)
-        && (!('customImageName' in s) || s.customImageName == null || (s.customImageName is string && s.customImageName.size() <= 160))
-        && (!('textPlacement' in s) || s.textPlacement == null || (s.textPlacement is map && s.textPlacement.keys().size() <= 20))
-        && (!('ctaQrCode' in s) || s.ctaQrCode == null || (s.ctaQrCode is map && s.ctaQrCode.keys().size() <= 12));
-    }
-
-    function isValidSlideAt(slides, idx) {
-      return slides.size() <= idx || isValidSlideMap(slides[idx]);
-    }
-
-    function isValidHashtagAt(tags, idx) {
-      return tags.size() <= idx || (tags[idx] is string && tags[idx].size() >= 1 && tags[idx].size() <= 60);
+        && (!('customImageDataUrl' in s) || s.customImageDataUrl == null);
     }
 
     function isValidCarouselResultMap(c) {
@@ -168,29 +126,10 @@ service cloud.firestore {
         && (!('mentorSummary' in c) || (c.mentorSummary is string && c.mentorSummary.size() <= 1000))
         && (!('voiceIntroScript' in c) || (c.voiceIntroScript is string && c.voiceIntroScript.size() <= 1000))
         && c.caption is string && c.caption.size() <= 3500
-        && c.slides is list && c.slides.size() >= 2 && c.slides.size() <= 12 && c.slides[0] is map
-        && isValidSlideAt(c.slides, 0) && isValidSlideAt(c.slides, 1)
-        && isValidSlideAt(c.slides, 2) && isValidSlideAt(c.slides, 3)
-        && isValidSlideAt(c.slides, 4) && isValidSlideAt(c.slides, 5)
-        && isValidSlideAt(c.slides, 6) && isValidSlideAt(c.slides, 7)
-        && isValidSlideAt(c.slides, 8) && isValidSlideAt(c.slides, 9)
-        && isValidSlideAt(c.slides, 10) && isValidSlideAt(c.slides, 11)
+        && c.slides is list && c.slides.size() >= 2 && c.slides.size() <= 12
+        && isValidSlideMap(c.slides[0])
         && c.hashtags is list && c.hashtags.size() <= 30
-        && isValidHashtagAt(c.hashtags, 0) && isValidHashtagAt(c.hashtags, 1)
-        && isValidHashtagAt(c.hashtags, 2) && isValidHashtagAt(c.hashtags, 3)
-        && isValidHashtagAt(c.hashtags, 4) && isValidHashtagAt(c.hashtags, 5)
-        && isValidHashtagAt(c.hashtags, 6) && isValidHashtagAt(c.hashtags, 7)
-        && isValidHashtagAt(c.hashtags, 8) && isValidHashtagAt(c.hashtags, 9)
-        && isValidHashtagAt(c.hashtags, 10) && isValidHashtagAt(c.hashtags, 11)
-        && isValidHashtagAt(c.hashtags, 12) && isValidHashtagAt(c.hashtags, 13)
-        && isValidHashtagAt(c.hashtags, 14) && isValidHashtagAt(c.hashtags, 15)
-        && isValidHashtagAt(c.hashtags, 16) && isValidHashtagAt(c.hashtags, 17)
-        && isValidHashtagAt(c.hashtags, 18) && isValidHashtagAt(c.hashtags, 19)
-        && isValidHashtagAt(c.hashtags, 20) && isValidHashtagAt(c.hashtags, 21)
-        && isValidHashtagAt(c.hashtags, 22) && isValidHashtagAt(c.hashtags, 23)
-        && isValidHashtagAt(c.hashtags, 24) && isValidHashtagAt(c.hashtags, 25)
-        && isValidHashtagAt(c.hashtags, 26) && isValidHashtagAt(c.hashtags, 27)
-        && isValidHashtagAt(c.hashtags, 28) && isValidHashtagAt(c.hashtags, 29);
+        && (c.hashtags.size() == 0 || (c.hashtags[0] is string && c.hashtags[0].size() >= 1 && c.hashtags[0].size() <= 60));
     }
 
     function isValidCarouselProject(data, userId, projectId) {
@@ -204,8 +143,8 @@ service cloud.firestore {
           'typography', 'designPlan', 'isDesignPlanApplied', 'designBrief',
           'designSpecialty', 'copySummary', 'createdAt', 'updatedAt'
         ])
-        && isValidId(data.id) && data.id == projectId
-        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.id == projectId
+        && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 40
         && isValidBriefingMap(data.briefing)
@@ -229,8 +168,8 @@ service cloud.firestore {
           'id', 'ownerId', 'name', 'createdAtIso', 'profileHandle', 'visualStyle',
           'paletteId', 'customColors', 'typography', 'defaultPlacement', 'createdAt', 'updatedAt'
         ])
-        && isValidId(data.id) && data.id == kitId
-        && isValidId(data.ownerId) && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.id == kitId
+        && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40
         && data.profileHandle is string && data.profileHandle.size() <= 120

@@ -120,3 +120,56 @@ test('Wave 3 BrandMemoryStore isolates workspaces strictly and separates user-pr
   assert.equal(getBrandMemoryForWorkspace(store, 'ws-alpha').documents.length, 0);
 });
 
+test('Planning dimensions expose 7 concrete options per axis and 7 cognitive focus modes', async () => {
+  const {
+    AUDIENCE_FAMILIARITY_OPTIONS,
+    CONTENT_SENSITIVITY_OPTIONS,
+    CONTENT_TIMELINESS_OPTIONS,
+    COGNITIVE_REASONING_FOCUS_OPTIONS,
+  } = await import('./contextualProfileAndMemory.ts');
+
+  assert.equal(AUDIENCE_FAMILIARITY_OPTIONS.length, 7);
+  assert.equal(CONTENT_SENSITIVITY_OPTIONS.length, 7);
+  assert.equal(CONTENT_TIMELINESS_OPTIONS.length, 7);
+  assert.equal(COGNITIVE_REASONING_FOCUS_OPTIONS.length, 7);
+});
+
+test('Intelligent auto-inference adapts Familiarity, Sensitivity, and Timeliness across diverse themes and builds 6 cognitive layers', async () => {
+  const {
+    buildCognitiveReasoningMatrix,
+    inferAudienceFamiliarity,
+    inferContentSensitivity,
+    inferContentTimeliness,
+  } = await import('./contextualProfileAndMemory.ts');
+
+  assert.equal(inferAudienceFamiliarity('ROI e margem para CEO e diretores B2B'), 'decisor_executivo');
+  assert.equal(inferAudienceFamiliarity('Guia do zero para iniciantes em fotografia'), 'iniciante');
+  assert.equal(inferAudienceFamiliarity('O que é energia solar explicado para leigos'), 'leigo_curioso');
+  assert.equal(inferAudienceFamiliarity('Artigo científico para pesquisadores de imunologia'), 'especialista_autoridade');
+
+  assert.equal(inferContentSensitivity('Alerta de segurança pública contra golpe bancário'), 'alto_risco_publico');
+  assert.equal(inferContentSensitivity('Manifesto e debate filosófico sobre produtividade tóxica'), 'opinativo_debate');
+  assert.equal(inferContentSensitivity('Comunicado institucional de governança corporativa ESG'), 'institucional_reputacional');
+  assert.equal(inferContentSensitivity('Oferta especial de Black Friday com turma aberta'), 'comercial_persuasivo');
+
+  assert.equal(inferContentTimeliness('Plantão urgente ao vivo sobre nova regra'), 'tempo_real');
+  assert.equal(inferContentTimeliness('Campanha sazonal de Natal e virada de ano'), 'sazonal_calendario');
+  assert.equal(inferContentTimeliness('Visão de longo prazo para a próxima década até 2035'), 'prospectivo_estrategico');
+  assert.equal(inferContentTimeliness('Origem histórica e legado do design suíço no século XX'), 'historico_referencia');
+
+  const profile = buildContextProfileFromBriefing({
+    ...DEFAULT_BRIEFING,
+    theme: 'Manifesto filosófico para diretores B2B sobre estratégia até 2035',
+  });
+  assert.equal(profile.familiarity, 'decisor_executivo');
+  assert.equal(profile.sensitivity, 'opinativo_debate');
+  assert.equal(profile.timeliness, 'prospectivo_estrategico');
+
+  const matrix = buildCognitiveReasoningMatrix(profile, 'Voz sóbria e rigorosa');
+  assert.equal(matrix.layers.length, 6);
+  assert.match(matrix.serverPromptDirective, /<MATRIZ_COGNITIVA_MULTICAMADAS>/);
+  assert.match(matrix.serverPromptDirective, /Executivo/);
+  assert.match(matrix.serverPromptDirective, /Opinativo/);
+});
+
+

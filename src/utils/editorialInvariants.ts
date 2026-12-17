@@ -582,13 +582,18 @@ export function evaluateUniversalInvariants(params: {
 
   // Optional Criteria (explicitly separated from universal invariants; never mandatory for every genre)
   const rubricById = new Map((modelReport?.rubrics || []).map((r) => [r.id, r]));
+  const hookRubric = rubricById.get('hook_strength') ?? rubricById.get('hook_5_seconds');
+  const wowRubric = rubricById.get('wow_factor') ?? rubricById.get('wow_shareability');
+  const mobileRubric = rubricById.get('conversion_clarity_mobile') ?? rubricById.get('mobile_scannability');
+  const narrativeRubric = rubricById.get('narrative_flow') ?? rubricById.get('five_as_journey');
+
   const optionalCriteria: OptionalCriterionResult[] = [
     {
       id: 'hook_5_seconds',
       label: 'Gancho de Parada Rápida (Opcional)',
       applicable: optionalFrameworksEnabled,
-      origin: rubricById.has('hook_5_seconds') ? 'model_estimate' : 'deterministic_rule',
-      estimatePercent: rubricById.get('hook_5_seconds')?.normalizedPercent ?? null,
+      origin: hookRubric ? 'model_estimate' : 'deterministic_rule',
+      estimatePercent: hookRubric?.normalizedPercent ?? null,
       note: 'Critério opcional voltado a feeds de alta disputa; pode ser flexibilizado em textos reflexivos ou institucionais.',
     },
     {
@@ -598,9 +603,9 @@ export function evaluateUniversalInvariants(params: {
       reasonNotApplicable: requireCommercialCta
         ? undefined
         : 'Gênero reflexivo, devocional ou sensível — CTA comercial não é obrigatório.',
-      origin: rubricById.has('wow_shareability') ? 'model_estimate' : 'deterministic_rule',
+      origin: wowRubric ? 'model_estimate' : 'deterministic_rule',
       estimatePercent: requireCommercialCta
-        ? rubricById.get('wow_shareability')?.normalizedPercent ?? null
+        ? wowRubric?.normalizedPercent ?? null
         : null,
       note: requireCommercialCta
         ? 'Avalia clareza do próximo passo conforme objetivo da peça.'
@@ -610,16 +615,16 @@ export function evaluateUniversalInvariants(params: {
       id: 'mobile_density',
       label: 'Densidade Mobile & Escaneabilidade (Opcional)',
       applicable: true,
-      origin: rubricById.has('mobile_scannability') ? 'model_estimate' : 'deterministic_rule',
-      estimatePercent: rubricById.get('mobile_scannability')?.normalizedPercent ?? null,
+      origin: mobileRubric ? 'model_estimate' : 'deterministic_rule',
+      estimatePercent: mobileRubric?.normalizedPercent ?? null,
       note: 'Estimativa de leitura rápida; tutoriais técnicos podem tolerar um pouco mais de contexto.',
     },
     {
       id: 'narrative_framework',
       label: 'Framework Narrativo (ex.: 5 As / AIDA / PAS — Opcional)',
       applicable: optionalFrameworksEnabled,
-      origin: rubricById.has('five_as_journey') ? 'model_estimate' : 'deterministic_rule',
-      estimatePercent: rubricById.get('five_as_journey')?.normalizedPercent ?? null,
+      origin: narrativeRubric ? 'model_estimate' : 'deterministic_rule',
+      estimatePercent: narrativeRubric?.normalizedPercent ?? null,
       note: 'Frameworks de mercado são ferramentas de apoio conforme a pauta, nunca regra universal.',
     },
   ];

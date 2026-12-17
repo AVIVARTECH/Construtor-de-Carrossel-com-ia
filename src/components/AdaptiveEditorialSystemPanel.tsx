@@ -13,6 +13,9 @@ import {
   ArrowRight,
   SlidersHorizontal,
   ShieldCheck,
+  Sparkles,
+  Brain,
+  RotateCcw,
 } from 'lucide-react';
 import {
   PLATFORMS,
@@ -23,8 +26,17 @@ import {
 import type { TypographySettings } from '../utils/typographyLogic';
 import { EditorialGovernanceHubPanel } from './EditorialGovernanceHubPanel';
 import {
+  AUDIENCE_FAMILIARITY_OPTIONS,
   BRAND_MEMORY_CATEGORY_LABELS,
+  COGNITIVE_REASONING_FOCUS_OPTIONS,
+  CONTENT_SENSITIVITY_OPTIONS,
+  CONTENT_TIMELINESS_OPTIONS,
+  DEFAULT_EDITORIAL_PLANNING_OVERRIDES,
+  buildCognitiveReasoningMatrix,
   buildContextProfileFromBriefing,
+  getFamiliarityOption,
+  getSensitivityOption,
+  getTimelinessOption,
   loadBrandMemoryStore,
   removeBrandMemoryEntry,
   saveBrandMemoryStore,
@@ -33,8 +45,10 @@ import {
   type AudienceFamiliarity,
   type BrandMemoryCategory,
   type BrandMemoryStoreState,
+  type CognitiveReasoningFocus,
   type ContentSensitivity,
   type ContentTimeliness,
+  type EditorialPlanningOverrides,
 } from '../utils/contextualProfileAndMemory';
 import {
   buildAdaptiveEditorialProposal,
@@ -62,6 +76,8 @@ interface AdaptiveEditorialSystemPanelProps {
   caption?: string;
   hashtags?: string[];
   typography?: TypographySettings;
+  planningOverrides?: EditorialPlanningOverrides;
+  onChangePlanningOverrides?: (patch: Partial<EditorialPlanningOverrides>) => void;
   onUpdateBriefing: (patch: Partial<CarouselBriefing>) => void;
   onNotify?: (message: string) => void;
 }
@@ -74,17 +90,27 @@ export const AdaptiveEditorialSystemPanel: React.FC<AdaptiveEditorialSystemPanel
   caption,
   hashtags,
   typography,
+  planningOverrides: controlledOverrides,
+  onChangePlanningOverrides,
   onUpdateBriefing,
   onNotify,
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveAdaptiveTab>('proposta');
 
-  // Phase 2 — Optional contextual profile overrides (never breaks legacy CarouselBriefing)
-  const [familiarity, setFamiliarity] = useState<AudienceFamiliarity>('intermediario');
-  const [sensitivityOverride, setSensitivityOverride] = useState<ContentSensitivity | 'auto'>('auto');
-  const [timelinessOverride, setTimelinessOverride] = useState<ContentTimeliness | 'auto'>('auto');
-  const [constraints, setConstraints] = useState('');
+  // Phase 2 + Multi-Layer Cognitive Planning state (controlled by App.tsx when provided, with safe local fallback)
+  const [localOverrides, setLocalOverrides] = useState<EditorialPlanningOverrides>(
+    DEFAULT_EDITORIAL_PLANNING_OVERRIDES
+  );
+  const effectiveOverrides = controlledOverrides ?? localOverrides;
+
+  const updateOverrides = (patch: Partial<EditorialPlanningOverrides>) => {
+    if (onChangePlanningOverrides) {
+      onChangePlanningOverrides(patch);
+    } else {
+      setLocalOverrides((prev) => ({ ...prev, ...patch }));
+    }
+  };
 
   // Phase 2 — Versioned editable Brand Memory
   const [memoryStore, setMemoryStore] = useState<BrandMemoryStoreState>(() => loadBrandMemoryStore());
@@ -130,18 +156,86 @@ export const AdaptiveEditorialSystemPanel: React.FC<AdaptiveEditorialSystemPanel
   const contextProfile = useMemo(
     () =>
       buildContextProfileFromBriefing(briefing, {
-        familiarity,
-        ...(sensitivityOverride !== 'auto' ? { sensitivity: sensitivityOverride } : {}),
-        ...(timelinessOverride !== 'auto' ? { timeliness: timelinessOverride } : {}),
-        constraints,
+        ...(!effectiveOverrides.autoSyncMode && effectiveOverrides.familiarityOverride !== 'auto'
+          ? { familiarity: effectiveOverrides.familiarityOverride }
+          : {}),
+        ...(!effectiveOverrides.autoSyncMode && effectiveOverrides.sensitivityOverride !== 'auto'
+          ? { sensitivity: effectiveOverrides.sensitivityOverride }
+          : {}),
+        ...(!effectiveOverrides.autoSyncMode && effectiveOverrides.timelinessOverride !== 'auto'
+          ? { timeliness: effectiveOverrides.timelinessOverride }
+          : {}),
+        cognitiveFocus: effectiveOverrides.autoSyncMode ? 'auto' : effectiveOverrides.cognitiveFocus,
+        constraints: effectiveOverrides.constraints,
       }),
-    [briefing, familiarity, sensitivityOverride, timelinessOverride, constraints]
+    [briefing, effectiveOverrides]
   );
 
-  const activeMemoryCount = useMemo(
-    () => memoryStore.entries.filter((e) => e.active).length,
+  const activeMemoryEntries = useMemo(
+    () => memoryStore.entries.filter((e) => e.active),
     [memoryStore.entries]
   );
+  const activeMemoryCount = activeMemoryEntries.length;
+
+  const activeBrandMemorySummary = useMemo(
+    () =>
+      activeMemoryEntries
+        .slice(0, 4)
+        .map((e) => `${e.title}: ${e.content.slice(0, 90)}`)
+        .join(' | '),
+    [activeMemoryEntries]
+  );
+
+  const cognitiveMatrix = useMemo(
+    () => buildCognitiveReasoningMatrix(contextProfile, activeBrandMemorySummary),
+    [contextProfile, activeBrandMemorySummary]
+  );
+
+  const isFullyAutomatic =
+    effectiveOverrides.autoSyncMode ||
+    (effectiveOverrides.familiarityOverride === 'auto' &&
+      effectiveOverrides.sensitivityOverride === 'auto' &&
+      effectiveOverrides.timelinessOverride === 'auto' &&
+      effectiveOverrides.cognitiveFocus === 'auto');
+
+  const handleEnableAutoSync = () => {
+    updateOverrides({
+      autoSyncMode: true,
+      familiarityOverride: 'auto',
+      sensitivityOverride: 'auto',
+      timelinessOverride: 'auto',
+      cognitiveFocus: 'auto',
+    });
+    onNotify?.(
+      `Modo Automático Inteligente sincronizado ao tema: ${getFamiliarityOption(contextProfile.inferredDimensions.familiarity).shortLabel} · ${getSensitivityOption(contextProfile.inferredDimensions.sensitivity).shortLabel} · ${getTimelinessOption(contextProfile.inferredDimensions.timeliness).shortLabel}.`
+    );
+  };
+
+  const handleAxisOverrideChange = (
+    axis: 'familiarityOverride' | 'sensitivityOverride' | 'timelinessOverride' | 'cognitiveFocus',
+    value: string
+  ) => {
+    const next: EditorialPlanningOverrides = {
+      ...effectiveOverrides,
+      [axis]: value,
+    };
+    const allAuto =
+      next.familiarityOverride === 'auto' &&
+      next.sensitivityOverride === 'auto' &&
+      next.timelinessOverride === 'auto' &&
+      next.cognitiveFocus === 'auto';
+    updateOverrides({
+      [axis]: value,
+      autoSyncMode: allAuto,
+    } as Partial<EditorialPlanningOverrides>);
+  };
+
+  const activeFamiliarityOpt = getFamiliarityOption(contextProfile.familiarity);
+  const activeSensitivityOpt = getSensitivityOption(contextProfile.sensitivity);
+  const activeTimelinessOpt = getTimelinessOption(contextProfile.timeliness);
+  const inferredFamiliarityOpt = getFamiliarityOption(contextProfile.inferredDimensions.familiarity);
+  const inferredSensitivityOpt = getSensitivityOption(contextProfile.inferredDimensions.sensitivity);
+  const inferredTimelinessOpt = getTimelinessOption(contextProfile.inferredDimensions.timeliness);
 
   const proposal = useMemo(
     () =>
@@ -232,7 +326,7 @@ export const AdaptiveEditorialSystemPanel: React.FC<AdaptiveEditorialSystemPanel
               </span>
             </div>
             <p className="text-[11px] text-slate-400 truncate">
-              {proposal.selectedModules.length} módulos ativos · {activeMemoryCount} item(ns) na Memória de Marca · {editorialLine.items.length} pauta(s) na Linha Editorial
+              {isFullyAutomatic ? 'Auto Inteligente' : 'Calibragem Manual'} ({activeFamiliarityOpt.shortLabel} · {activeSensitivityOpt.shortLabel} · {activeTimelinessOpt.shortLabel}) · 6 camadas cognitivas · {proposal.selectedModules.length} módulos
             </p>
           </div>
         </div>
@@ -272,64 +366,216 @@ export const AdaptiveEditorialSystemPanel: React.FC<AdaptiveEditorialSystemPanel
             ))}
           </div>
 
-          {/* TAB 1: CONTEXT PROFILE & ADAPTIVE PROPOSAL (Phases 2 & 4) */}
+          {/* TAB 1: CONTEXT PROFILE, INTELLIGENT AUTO SYNC & 6-LAYER COGNITIVE MATRIX */}
           {activeTab === 'proposta' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Intelligent Auto-Sync Control Bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-950/90 border border-slate-800 rounded-xl p-3.5">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                    <Brain className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Sincronização Inteligente do Planejamento</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    {isFullyAutomatic
+                      ? `Calibrado automaticamente ao tema atual: ${activeFamiliarityOpt.shortLabel} · ${activeSensitivityOpt.shortLabel} · ${activeTimelinessOpt.shortLabel}.`
+                      : `Modo manual ativo (${activeFamiliarityOpt.shortLabel} · ${activeSensitivityOpt.shortLabel} · ${activeTimelinessOpt.shortLabel}). Clique ao lado para sincronizar automaticamente ao tema.`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="btn-planning-auto-mode"
+                  onClick={handleEnableAutoSync}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-amber-400 shrink-0 cursor-pointer ${
+                    isFullyAutomatic
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200 hover:bg-emerald-500/20'
+                      : 'bg-amber-400 text-slate-950 border-amber-300 hover:bg-amber-300'
+                  }`}
+                >
+                  {isFullyAutomatic ? (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>Modo Automático Inteligente Ativo</span>
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Deixar Automático (Sincronizar ao Tema)</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* 3 Core Planning Axes — 7 Concrete Options + Intelligent Auto Each */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <label className="space-y-1 text-xs text-slate-300">
-                  <span className="block text-[11px] text-slate-400">Familiaridade do Público</span>
+                  <span className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Familiaridade do Público (7 perfis)</span>
+                    <span className="font-mono text-[10px] text-amber-300/90">
+                      {effectiveOverrides.autoSyncMode || effectiveOverrides.familiarityOverride === 'auto'
+                        ? 'Auto'
+                        : 'Manual'}
+                    </span>
+                  </span>
                   <select
-                    value={familiarity}
-                    onChange={(e) => setFamiliarity(e.target.value as AudienceFamiliarity)}
+                    aria-label="Familiaridade do Público"
+                    value={effectiveOverrides.autoSyncMode ? 'auto' : effectiveOverrides.familiarityOverride}
+                    onChange={(e) =>
+                      handleAxisOverrideChange(
+                        'familiarityOverride',
+                        e.target.value as AudienceFamiliarity | 'auto'
+                      )
+                    }
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
                   >
-                    <option value="iniciante">Iniciante (explicar conceitos)</option>
-                    <option value="intermediario">Intermediário (equilibrado)</option>
-                    <option value="avancado">Avançado (técnico/direto)</option>
+                    <option value="auto">
+                      Automático (detectado: {inferredFamiliarityOpt.shortLabel})
+                    </option>
+                    {AUDIENCE_FAMILIARITY_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
+                  <span className="block text-[11px] text-slate-400 leading-snug">
+                    {activeFamiliarityOpt.description}
+                  </span>
                 </label>
 
                 <label className="space-y-1 text-xs text-slate-300">
-                  <span className="block text-[11px] text-slate-400">Sensibilidade da Pauta</span>
+                  <span className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Sensibilidade da Pauta (7 perfis)</span>
+                    <span className="font-mono text-[10px] text-amber-300/90">
+                      {effectiveOverrides.autoSyncMode || effectiveOverrides.sensitivityOverride === 'auto'
+                        ? 'Auto'
+                        : 'Manual'}
+                    </span>
+                  </span>
                   <select
-                    value={sensitivityOverride}
-                    onChange={(e) => setSensitivityOverride(e.target.value as ContentSensitivity | 'auto')}
+                    aria-label="Sensibilidade da Pauta"
+                    value={effectiveOverrides.autoSyncMode ? 'auto' : effectiveOverrides.sensitivityOverride}
+                    onChange={(e) =>
+                      handleAxisOverrideChange(
+                        'sensitivityOverride',
+                        e.target.value as ContentSensitivity | 'auto'
+                      )
+                    }
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
                   >
-                    <option value="auto">Automático ({contextProfile.sensitivity})</option>
-                    <option value="padrao">Padrão</option>
-                    <option value="sensivel">Sensível (sem CTA forçado)</option>
-                    <option value="regulado">Regulado (aviso/fontes obrigatórias)</option>
+                    <option value="auto">
+                      Automático (detectado: {inferredSensitivityOpt.shortLabel})
+                    </option>
+                    {CONTENT_SENSITIVITY_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
+                  <span className="block text-[11px] text-slate-400 leading-snug">
+                    {activeSensitivityOpt.description}
+                  </span>
                 </label>
 
                 <label className="space-y-1 text-xs text-slate-300">
-                  <span className="block text-[11px] text-slate-400">Atualidade Temporal</span>
+                  <span className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Atualidade Temporal (7 perfis)</span>
+                    <span className="font-mono text-[10px] text-amber-300/90">
+                      {effectiveOverrides.autoSyncMode || effectiveOverrides.timelinessOverride === 'auto'
+                        ? 'Auto'
+                        : 'Manual'}
+                    </span>
+                  </span>
                   <select
-                    value={timelinessOverride}
-                    onChange={(e) => setTimelinessOverride(e.target.value as ContentTimeliness | 'auto')}
+                    aria-label="Atualidade Temporal"
+                    value={effectiveOverrides.autoSyncMode ? 'auto' : effectiveOverrides.timelinessOverride}
+                    onChange={(e) =>
+                      handleAxisOverrideChange(
+                        'timelinessOverride',
+                        e.target.value as ContentTimeliness | 'auto'
+                      )
+                    }
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
                   >
-                    <option value="auto">Automático ({contextProfile.timeliness})</option>
-                    <option value="atemporal">Atemporal</option>
-                    <option value="recente">Recente (exige data/fonte)</option>
-                    <option value="tempo_real">Tempo real (verificação prévia)</option>
+                    <option value="auto">
+                      Automático (detectado: {inferredTimelinessOpt.shortLabel})
+                    </option>
+                    {CONTENT_TIMELINESS_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
+                  <span className="block text-[11px] text-slate-400 leading-snug">
+                    {activeTimelinessOpt.description}
+                  </span>
                 </label>
               </div>
 
-              <label className="block space-y-1 text-xs text-slate-300">
-                <span className="block text-[11px] text-slate-400">
-                  Restrições, avisos legais ou limites editoriais (opcional)
-                </span>
-                <input
-                  type="text"
-                  value={constraints}
-                  onChange={(e) => setConstraints(e.target.value)}
-                  placeholder="Ex.: Não fazer promessas financeiras; incluir aviso informativo; evitar jargões."
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                />
-              </label>
+              {/* Multi-Layer Cognitive Focus & Custom Editorial Constraints */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="block space-y-1 text-xs text-slate-300">
+                  <span className="block text-[11px] text-slate-400">
+                    Foco da Arquitetura Cognitiva Multicamadas
+                  </span>
+                  <select
+                    aria-label="Foco da Arquitetura Cognitiva Multicamadas"
+                    value={effectiveOverrides.autoSyncMode ? 'auto' : effectiveOverrides.cognitiveFocus}
+                    onChange={(e) =>
+                      handleAxisOverrideChange(
+                        'cognitiveFocus',
+                        e.target.value as CognitiveReasoningFocus
+                      )
+                    }
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                  >
+                    {COGNITIVE_REASONING_FOCUS_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1 text-xs text-slate-300">
+                  <span className="block text-[11px] text-slate-400">
+                    Restrições, avisos legais ou limites editoriais (opcional)
+                  </span>
+                  <input
+                    type="text"
+                    value={effectiveOverrides.constraints}
+                    onChange={(e) => updateOverrides({ constraints: e.target.value })}
+                    placeholder="Ex.: Não fazer promessas financeiras; incluir aviso informativo; evitar jargões."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                  />
+                </label>
+              </div>
+
+              {/* Active 6-Layer Multi-Cognitive Reasoning Matrix */}
+              <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-100">
+                    Rede Cognitiva de 6 Camadas Ativa (enviada ao Arquiteto &amp; Gerador IA)
+                  </div>
+                  <span className="text-[11px] font-mono text-amber-300/90">
+                    {cognitiveMatrix.focusLabel}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {cognitiveMatrix.layers.map((layer, index) => (
+                    <div
+                      key={layer.id}
+                      className="bg-slate-900/70 border border-slate-800/90 rounded-lg p-2.5 space-y-1"
+                    >
+                      <div className="text-[11px] font-semibold text-amber-200 tabular-nums">
+                        0{index + 1}. {layer.title}
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        {layer.directive}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
 
               {/* Short Editable Proposal */}
               <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 space-y-3">

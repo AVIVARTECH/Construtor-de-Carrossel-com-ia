@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -32,19 +32,34 @@ import {
   X,
   Square,
   Maximize2,
+  Sparkles,
+  Undo2,
+  Redo2,
+  Grid3x3,
+  Clock,
+  CheckCircle2,
+  GripVertical,
+  FileText,
+  Wand2,
+  Loader2,
+  ZoomIn,
 } from 'lucide-react';
 import {
+  COLOR_PALETTES,
+  VISUAL_STYLES,
   getActiveColors,
   getImageFormatSpec,
   getPlatformSpec,
   type CarouselBriefing,
   type GeneratedCarouselResult,
   type SlideItem,
+  type VisualStyleId,
 } from '../utils/carouselLogic';
-import type {
-  BodyTypographySuggestion,
-  FontPairingSuggestion,
-  TypographySettings,
+import {
+  getContrastRatio,
+  type BodyTypographySuggestion,
+  type FontPairingSuggestion,
+  type TypographySettings,
 } from '../utils/typographyLogic';
 import type { DesignCopilotPlan } from '../utils/designCopilotLogic';
 import {
@@ -58,6 +73,15 @@ import {
   countSlidesWithLocalImage,
 } from '../utils/slideBulkSyncLogic';
 import { getSocialSafeZoneGuide } from '../utils/editorialWorkflowLogic';
+import {
+  SLIDE_ARCHETYPES,
+  evaluateDeckHealth,
+  exportStudioStoryboardMarkdown,
+  type SlideApprovalStatus,
+  type SlideArchetypeId,
+  type StudioCompositionGrid,
+  type StudioSlidePolishMode,
+} from '../utils/slideStudioEngine';
 import { CanvasSlideRenderer } from './CanvasSlideRenderer';
 import { BodyVisibilityQuickBar } from './BodyVisibilityQuickBar';
 import { SlideTextPlacementControl } from './SlideTextPlacementControl';
@@ -65,9 +89,10 @@ import { SlideLocalImageControl } from './SlideLocalImageControl';
 import { BodyTypographyControl } from './BodyTypographyControl';
 import { EditorTypographyQuickControl } from './EditorTypographyQuickControl';
 import { FullscreenCarouselPresenter } from './FullscreenCarouselPresenter';
+import { StudioDirectorAiQaPanel } from './StudioDirectorAiQaPanel';
 
 export type StudioViewMode = 'stage' | 'grid' | 'swipe';
-export type StudioInspectorTab = 'text' | 'position' | 'photo' | 'style';
+export type StudioInspectorTab = 'text' | 'position' | 'photo' | 'style' | 'ai_qa';
 
 interface SlideStudioWorkspaceProps {
   briefing: CarouselBriefing;
@@ -97,7 +122,13 @@ interface SlideStudioWorkspaceProps {
   onApplyBodySuggestion: (suggestion: BodyTypographySuggestion) => void;
   onUpdateSlideText: (
     slideId: string,
-    patch: Partial<{ kicker: string; headline: string; body: string }>
+    patch: Partial<{
+      kicker: string;
+      headline: string;
+      body: string;
+      visualPrompt: string;
+      designTip: string;
+    }>
   ) => void;
   onUpdateSlidePlacement: (slideId: string, placement: SlideTextPlacement | undefined) => void;
   onUpdateSlideQrCode: (slideId: string, qrCode: SlideQrCodeConfig | undefined) => void;
@@ -107,9 +138,34 @@ interface SlideStudioWorkspaceProps {
   onClearLocalImageFromSlide: (slideId: string, removedUrl?: string | null) => void;
   onClearLocalImageFromAllSlides: () => void;
   onAddSlide: (afterSlideId?: string) => void;
+  onAddSlideFromArchetype?: (archetypeId: SlideArchetypeId, afterSlideId?: string) => void;
   onDuplicateSlide: (slideId: string) => void;
   onDeleteSlide: (slideId: string) => void;
   onMoveSlide: (slideId: string, direction: 'prev' | 'next') => void;
+  onReorderSlides?: (fromIndex: number, toIndex: number) => void;
+  onPolishSlideWithAI?: (
+    slideId: string,
+    mode: StudioSlidePolishMode,
+    customInstruction?: string
+  ) => void;
+  polishingStudioSlideId?: string | null;
+  lastStudioPolishRationale?: string | null;
+  onFindAndReplaceInDeck?: (
+    findText: string,
+    replaceText: string,
+    caseSensitive: boolean
+  ) => void;
+  onStandardizeKickers?: (prefix: string) => void;
+  onUpdateCaptionAndHashtags?: (caption: string, hashtags: string[]) => void;
+  onUpdateBriefingVisuals?: (
+    patch: Partial<Pick<CarouselBriefing, 'visualStyle' | 'paletteId'>>
+  ) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  cognitiveSyncLabel?: string;
+  onNotify?: (message: string) => void;
   onDownloadSingleSlide: (slideNumber: number, slideId: string) => void;
   onDownloadAllAsZip: () => void;
   onDownloadAllPngsDirect: () => void;
@@ -154,9 +210,24 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
   onClearLocalImageFromSlide,
   onClearLocalImageFromAllSlides,
   onAddSlide,
+  onAddSlideFromArchetype,
   onDuplicateSlide,
   onDeleteSlide,
   onMoveSlide,
+  onReorderSlides,
+  onPolishSlideWithAI,
+  polishingStudioSlideId = null,
+  lastStudioPolishRationale = null,
+  onFindAndReplaceInDeck,
+  onStandardizeKickers,
+  onUpdateCaptionAndHashtags,
+  onUpdateBriefingVisuals,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  cognitiveSyncLabel,
+  onNotify,
   onDownloadSingleSlide,
   onDownloadAllAsZip,
   onDownloadAllPngsDirect,
@@ -171,6 +242,12 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
   const [editingGridSlideId, setEditingGridSlideId] = useState<string | null>(null);
   const [gridEditorTab, setGridEditorTab] = useState<StudioInspectorTab>('text');
   const [isPresentingFullscreen, setIsPresentingFullscreen] = useState(false);
+  const [compositionGrid, setCompositionGrid] = useState<StudioCompositionGrid>('none');
+  const [stageZoom, setStageZoom] = useState<80 | 100 | 115>(100);
+  const [showArchetypeMenu, setShowArchetypeMenu] = useState(false);
+  const [dragSlideIndex, setDragSlideIndex] = useState<number | null>(null);
+  const [dragOverSlideIndex, setDragOverSlideIndex] = useState<number | null>(null);
+  const [approvalMap, setApprovalMap] = useState<Record<string, SlideApprovalStatus>>({});
   const stageSectionRef = useRef<HTMLElement | null>(null);
   const stageInspectorRef = useRef<HTMLDivElement | null>(null);
   const stageHeadlineInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -201,9 +278,55 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
   const safeZoneGuide = getSocialSafeZoneGuide(briefing.platform, briefing.imageFormat);
 
   const activeBgHex = designPlan ? designPlan.colors.bgColor : getActiveColors(briefing).bg;
+  const activeTextHex = typography.useCustomBodyColor
+    ? typography.bodyColor
+    : typography.useCustomTextColors
+    ? typography.headingColor
+    : designPlan
+    ? designPlan.colors.bodyColor
+    : getActiveColors(briefing).text;
   const activeAccentHex = designPlan
     ? designPlan.colors.highlightColor
     : getActiveColors(briefing).accent;
+
+  const liveWcagRatio = useMemo(
+    () => getContrastRatio(activeBgHex, activeTextHex),
+    [activeBgHex, activeTextHex]
+  );
+
+  const deckHealth = useMemo(
+    () => evaluateDeckHealth(slides, liveWcagRatio),
+    [slides, liveWcagRatio]
+  );
+
+  const activeSlideDiagnostic = useMemo(
+    () =>
+      deckHealth.slideDiagnostics.find((d) => d.slideId === activeSlide?.id) ||
+      deckHealth.slideDiagnostics[0],
+    [deckHealth.slideDiagnostics, activeSlide?.id]
+  );
+
+  const approvedCount = useMemo(
+    () => slides.filter((s) => approvalMap[s.id] === 'aprovado').length,
+    [slides, approvalMap]
+  );
+
+  const handleExportStoryboardMarkdown = () => {
+    const md = exportStudioStoryboardMarkdown(briefing, carouselResult, deckHealth);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `storyboard-editorial-${briefing.platform}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onNotify?.('Storyboard editorial exportado em Markdown (.md).');
+  };
+
+  const stageMaxWidthClass =
+    stageZoom === 80 ? 'max-w-[352px]' : stageZoom === 115 ? 'max-w-[512px]' : 'max-w-[440px]';
 
   const canDeleteSlide = slides.length > 2;
 
@@ -294,8 +417,33 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
           </h2>
         </div>
 
-        {/* View Mode Switcher + Safe Zone */}
+        {/* View Mode Switcher + Undo/Redo + Composition Grid + Safe Zone + Storyboard */}
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+          {(onUndo || onRedo) && (
+            <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-950 border border-slate-800 gap-0.5">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title="Desfazer (Ctrl+Z)"
+                aria-label="Desfazer alteração no estúdio"
+                className="min-h-[36px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-slate-300 hover:text-amber-300 hover:bg-slate-900 disabled:opacity-35 cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title="Refazer (Ctrl+Shift+Z)"
+                aria-label="Refazer alteração no estúdio"
+                className="min-h-[36px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-slate-300 hover:text-amber-300 hover:bg-slate-900 disabled:opacity-35 cursor-pointer"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <div
             role="tablist"
             aria-label="Modo de visualização do estúdio"
@@ -330,6 +478,23 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
             })}
           </div>
 
+          {viewMode === 'stage' && (
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300">
+              <Grid3x3 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <select
+                aria-label="Grade de composição visual"
+                value={compositionGrid}
+                onChange={(e) => setCompositionGrid(e.target.value as StudioCompositionGrid)}
+                className="bg-transparent text-xs font-medium text-slate-200 focus:outline-none cursor-pointer"
+              >
+                <option value="none" className="bg-slate-950">Sem Grade</option>
+                <option value="thirds" className="bg-slate-950">Regra dos Terços</option>
+                <option value="center" className="bg-slate-950">Centro &amp; Eixos</option>
+                <option value="modular" className="bg-slate-950">Grade Modular</option>
+              </select>
+            </label>
+          )}
+
           <button
             type="button"
             aria-pressed={showSafeZones}
@@ -345,6 +510,98 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
             <Shield className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden sm:inline">Zona Segura</span>
             <span className="sm:hidden">Guias</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportStoryboardMarkdown}
+            title="Baixar roteiro completo de slides, prompts visuais e legenda em Markdown (.md)"
+            className="hidden md:inline-flex min-h-[38px] items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-950 text-slate-200 border border-slate-800 hover:border-slate-600 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5 text-amber-400" />
+            <span>Storyboard .MD</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Live Deck Health, Reading Pace, Approval Progress & Cognitive Sync Bar */}
+      <div
+        data-testid="studio-deck-health-bar"
+        className="flex flex-wrap items-center justify-between gap-2.5 bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <div className="flex items-center gap-1.5 font-mono tabular-nums">
+            <span className="text-slate-400">Saúde do Deck:</span>
+            <strong
+              className={
+                deckHealth.overallScore >= 85
+                  ? 'text-emerald-400'
+                  : deckHealth.overallScore >= 65
+                  ? 'text-amber-300'
+                  : 'text-rose-400'
+              }
+            >
+              {deckHealth.overallScore}/100
+            </strong>
+            <span className="text-slate-500">
+              ({deckHealth.readySlidesCount}/{slides.length} ótimos)
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 text-slate-300 font-mono tabular-nums">
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            <span>~{deckHealth.totalReadingSeconds}s leitura</span>
+          </div>
+
+          <div className="flex items-center gap-1 text-slate-300 font-mono tabular-nums">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+            <span>
+              {approvedCount}/{slides.length} aprovados
+            </span>
+          </div>
+
+          {cognitiveSyncLabel && (
+            <span className="hidden xl:inline text-[11px] text-slate-400">
+              · Sincronia: <strong className="text-slate-200 font-medium">{cognitiveSyncLabel}</strong>
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {viewMode === 'stage' && (
+            <div
+              className="hidden sm:inline-flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[11px] font-mono tabular-nums"
+              title="Zoom da prévia no palco"
+            >
+              <ZoomIn className="w-3 h-3 text-slate-400" />
+              {([80, 100, 115] as const).map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => setStageZoom(z)}
+                  className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                    stageZoom === z
+                      ? 'bg-amber-400 text-slate-950 font-bold'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {z}%
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              onChangeViewMode('stage');
+              setInspectorTab('ai_qa');
+              stageInspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-400/15 text-amber-200 border border-amber-400/40 hover:bg-amber-400 hover:text-slate-950 transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>Direção IA &amp; Lote</span>
           </button>
         </div>
       </div>
@@ -472,16 +729,57 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                     <span>Apresentar</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => onAddSlide(activeSlide.id)}
-                    data-testid="btn-add-slide"
-                    title="Adicionar novo slide após o slide atual"
-                    className="min-h-[34px] inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-400/15 text-amber-300 border border-amber-500/40 hover:bg-amber-400 hover:text-slate-950 transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Novo</span>
-                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAddSlideFromArchetype
+                          ? setShowArchetypeMenu((v) => !v)
+                          : onAddSlide(activeSlide.id)
+                      }
+                      data-testid="btn-add-slide"
+                      title="Adicionar novo slide (ou escolher arquétipo editorial)"
+                      className="min-h-[34px] inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-400/15 text-amber-300 border border-amber-500/40 hover:bg-amber-400 hover:text-slate-950 transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Novo</span>
+                    </button>
+
+                    {showArchetypeMenu && onAddSlideFromArchetype && (
+                      <div
+                        data-testid="slide-archetype-menu"
+                        className="absolute right-0 top-full mt-1.5 z-30 w-64 bg-slate-950 border border-slate-700 rounded-xl p-1.5 shadow-2xl space-y-1"
+                      >
+                        <div className="flex items-center justify-between px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-amber-400">
+                          <span>Inserir por Arquétipo</span>
+                          <button
+                            type="button"
+                            onClick={() => setShowArchetypeMenu(false)}
+                            aria-label="Fechar menu de arquétipos"
+                            className="text-slate-400 hover:text-slate-100 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {SLIDE_ARCHETYPES.map((arch) => (
+                          <button
+                            key={arch.id}
+                            type="button"
+                            onClick={() => {
+                              onAddSlideFromArchetype(arch.id, activeSlide.id);
+                              setShowArchetypeMenu(false);
+                            }}
+                            className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-900 transition-colors cursor-pointer"
+                          >
+                            <div className="text-xs font-semibold text-slate-100">{arch.label}</div>
+                            <div className="text-[10px] text-slate-400 leading-snug">
+                              {arch.description}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   <button
                     type="button"
@@ -534,13 +832,13 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                 </div>
               </div>
 
-              {/* Active Slide Canvas Stage (Touch Swipe Ready) */}
+              {/* Active Slide Canvas Stage (Touch Swipe + Zoom + Composition Guides Ready) */}
               <div
                 onTouchStart={handleTouchStart}
                 onTouchEnd={handleTouchEnd}
                 className="bg-slate-950 border border-slate-800 rounded-2xl p-3 sm:p-4 flex flex-col items-center gap-3"
               >
-                <div className="w-full max-w-[440px] mx-auto">
+                <div className={`w-full ${stageMaxWidthClass} mx-auto relative transition-all`}>
                   <CanvasSlideRenderer
                     slide={activeSlide}
                     totalSlides={slides.length}
@@ -554,6 +852,38 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                     onUpdateSlideQrCode={onUpdateSlideQrCode}
                     onChangeTypography={onChangeTypography}
                   />
+
+                  {/* Visual Composition Grid Overlay (CSS-only guide, never baked into PNG export) */}
+                  {compositionGrid !== 'none' && (
+                    <div
+                      aria-hidden="true"
+                      data-testid={`composition-grid-${compositionGrid}`}
+                      className="pointer-events-none absolute inset-0 z-10 rounded-xl overflow-hidden"
+                    >
+                      {compositionGrid === 'thirds' && (
+                        <>
+                          <div className="absolute top-0 bottom-0 left-1/3 w-px bg-amber-300/45" />
+                          <div className="absolute top-0 bottom-0 left-2/3 w-px bg-amber-300/45" />
+                          <div className="absolute left-0 right-0 top-1/3 h-px bg-amber-300/45" />
+                          <div className="absolute left-0 right-0 top-2/3 h-px bg-amber-300/45" />
+                        </>
+                      )}
+                      {compositionGrid === 'center' && (
+                        <>
+                          <div className="absolute top-0 bottom-0 left-1/2 w-px bg-cyan-300/60" />
+                          <div className="absolute left-0 right-0 top-1/2 h-px bg-cyan-300/60" />
+                          <div className="absolute inset-6 border border-dashed border-cyan-300/35 rounded-lg" />
+                        </>
+                      )}
+                      {compositionGrid === 'modular' && (
+                        <div className="w-full h-full grid grid-cols-4 grid-rows-4">
+                          {Array.from({ length: 16 }).map((_, cellIdx) => (
+                            <div key={cellIdx} className="border border-amber-300/20" />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {showSafeZones && (
@@ -608,25 +938,54 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                 </div>
               </div>
 
-              {/* Lightweight Filmstrip (Fast 0.35x Thumbnails) */}
+              {/* Lightweight Drag-and-Drop Filmstrip (Fast 0.35x Thumbnails + Live Health & Approval Dots) */}
               <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-slate-400 px-1">
-                  <span>Linha de Slides ({slides.length}) · toque ou clique para alternar</span>
+                  <span>
+                    Linha de Slides ({slides.length}) · clique para editar{onReorderSlides ? ' ou arraste para reordenar' : ''}
+                  </span>
                   <span className="hidden sm:inline font-mono text-[10px]">
                     Atalhos: ← / →
                   </span>
                 </div>
                 <div className="flex items-stretch gap-2 overflow-x-auto pb-1 snap-x">
-                  {slides.map((slide) => {
+                  {slides.map((slide, idx) => {
                     const isSelected = slide.id === activeSlide.id;
+                    const diag = deckHealth.slideDiagnostics[idx];
+                    const isApproved = approvalMap[slide.id] === 'aprovado';
+                    const isDropTarget = dragOverSlideIndex === idx && dragSlideIndex !== idx;
                     return (
                       <button
                         key={`thumb-${slide.id}`}
                         type="button"
+                        draggable={Boolean(onReorderSlides)}
+                        onDragStart={() => setDragSlideIndex(idx)}
+                        onDragOver={(e) => {
+                          if (!onReorderSlides) return;
+                          e.preventDefault();
+                          setDragOverSlideIndex(idx);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverSlideIndex === idx) setDragOverSlideIndex(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (onReorderSlides && dragSlideIndex !== null && dragSlideIndex !== idx) {
+                            onReorderSlides(dragSlideIndex, idx);
+                          }
+                          setDragSlideIndex(null);
+                          setDragOverSlideIndex(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragSlideIndex(null);
+                          setDragOverSlideIndex(null);
+                        }}
                         onClick={() => onSelectSlideId(slide.id)}
                         aria-label={`Selecionar Slide ${slide.slideNumber}: ${slide.headline}`}
                         className={`snap-start shrink-0 w-24 sm:w-28 rounded-lg p-1.5 border text-left transition-all cursor-pointer flex flex-col gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                          isSelected
+                          isDropTarget
+                            ? 'bg-amber-400/25 border-amber-300 ring-2 ring-amber-400'
+                            : isSelected
                             ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/40'
                             : 'bg-slate-900/90 border-slate-800 hover:border-slate-600'
                         }`}
@@ -641,12 +1000,35 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                           debounceMs={120}
                         />
                         <div className="flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums">
-                          <span className={isSelected ? 'text-amber-300 font-bold' : 'text-slate-400'}>
-                            {String(slide.slideNumber).padStart(2, '0')}
+                          <span className="inline-flex items-center gap-0.5">
+                            {onReorderSlides && (
+                              <GripVertical className="w-2.5 h-2.5 text-slate-500" />
+                            )}
+                            <span className={isSelected ? 'text-amber-300 font-bold' : 'text-slate-400'}>
+                              {String(slide.slideNumber).padStart(2, '0')}
+                            </span>
                           </span>
-                          {slide.customImageDataUrl && (
-                            <span className="text-emerald-400">Foto</span>
-                          )}
+                          <span className="inline-flex items-center gap-1">
+                            {slide.customImageDataUrl && (
+                              <span className="text-emerald-400">Foto</span>
+                            )}
+                            {isApproved ? (
+                              <Check className="w-3 h-3 text-emerald-400" />
+                            ) : (
+                              diag && (
+                                <span
+                                  title={`Saúde do slide: ${diag.score}/100`}
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    diag.status === 'otimo'
+                                      ? 'bg-emerald-400'
+                                      : diag.status === 'atencao'
+                                      ? 'bg-amber-400'
+                                      : 'bg-rose-400'
+                                  }`}
+                                />
+                              )
+                            )}
+                          </span>
                         </div>
                       </button>
                     );
@@ -678,11 +1060,11 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                 </span>
               </div>
 
-              {/* 4 Inspector Sub-Tabs */}
+              {/* 5 Inspector Sub-Tabs */}
               <div
                 role="tablist"
                 aria-label="Abas do inspetor do slide"
-                className="grid grid-cols-4 gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl"
+                className="grid grid-cols-5 gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl"
               >
                 {(
                   [
@@ -690,6 +1072,7 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                     { id: 'position', label: 'Posição', icon: Move },
                     { id: 'photo', label: 'Foto', icon: ImageIcon },
                     { id: 'style', label: 'Estilo', icon: Palette },
+                    { id: 'ai_qa', label: 'IA & QA', icon: Sparkles },
                   ] as const
                 ).map(({ id, label, icon: Icon }) => {
                   const active = inspectorTab === id;
@@ -701,7 +1084,7 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                       aria-selected={active}
                       data-testid={`inspector-tab-${id}`}
                       onClick={() => setInspectorTab(id)}
-                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`min-h-[40px] inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
                         active
                           ? 'bg-amber-400 text-slate-950'
                           : 'text-slate-400 hover:text-slate-100'
@@ -727,16 +1110,53 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                 className="hidden"
               />
 
-              {/* TAB 1: TEXTO */}
+              {/* TAB 1: TEXTO (Live Word Budgets + Quick Surgical AI + Editable Visual Direction) */}
               {inspectorTab === 'text' && (
                 <div className="space-y-3.5">
+                  {/* Quick Surgical AI Action Bar */}
+                  {onPolishSlideWithAI && (
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 bg-slate-900/80 border border-slate-800 rounded-xl p-2">
+                      <span className="text-[11px] font-medium text-slate-300 inline-flex items-center gap-1">
+                        {polishingStudioSlideId === activeSlide.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                        ) : (
+                          <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+                        )}
+                        <span>Refino Rápido IA:</span>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(
+                          [
+                            { id: 'harmonizar_cognitivo', label: 'Harmonizar' },
+                            { id: 'impacto_gancho', label: '+ Impacto' },
+                            { id: 'enxugar_3s', label: 'Enxugar 3s' },
+                          ] as const
+                        ).map((q) => (
+                          <button
+                            key={q.id}
+                            type="button"
+                            disabled={polishingStudioSlideId === activeSlide.id}
+                            onClick={() => onPolishSlideWithAI(activeSlide.id, q.id)}
+                            className="px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-950 border border-slate-700 text-amber-200 hover:border-amber-400 hover:bg-amber-400 hover:text-slate-950 disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            {q.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div>
-                    <label
-                      htmlFor="stage-kicker"
-                      className="text-xs font-medium text-slate-300 block mb-1"
-                    >
-                      Etiqueta Superior (Kicker)
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="stage-kicker" className="text-xs font-medium text-slate-300">
+                        Etiqueta Superior (Kicker)
+                      </label>
+                      {activeSlideDiagnostic && (
+                        <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                          {activeSlideDiagnostic.kickerWords} pal. · ideal 2–5
+                        </span>
+                      )}
+                    </div>
                     <input
                       id="stage-kicker"
                       type="text"
@@ -749,12 +1169,22 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="stage-headline"
-                      className="text-xs font-medium text-slate-300 block mb-1"
-                    >
-                      Título do Slide
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="stage-headline" className="text-xs font-medium text-slate-300">
+                        Título do Slide
+                      </label>
+                      {activeSlideDiagnostic && (
+                        <span
+                          className={`text-[10px] font-mono tabular-nums ${
+                            activeSlideDiagnostic.headlineWords > 12 || activeSlideDiagnostic.headlineWords === 0
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                          }`}
+                        >
+                          {activeSlideDiagnostic.headlineWords} pal. · ideal 5–9
+                        </span>
+                      )}
+                    </div>
                     <textarea
                       ref={stageHeadlineInputRef}
                       id="stage-headline"
@@ -768,12 +1198,24 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="stage-body"
-                      className="text-xs font-medium text-slate-300 block mb-1"
-                    >
-                      Texto de Apoio
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="stage-body" className="text-xs font-medium text-slate-300">
+                        Texto de Apoio
+                      </label>
+                      {activeSlideDiagnostic && (
+                        <span
+                          className={`text-[10px] font-mono tabular-nums ${
+                            activeSlideDiagnostic.bodyWords > 34
+                              ? 'text-rose-400'
+                              : activeSlideDiagnostic.bodyWords > 24
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                          }`}
+                        >
+                          {activeSlideDiagnostic.bodyWords} pal. (~{activeSlideDiagnostic.readingSeconds}s)
+                        </span>
+                      )}
+                    </div>
                     <textarea
                       id="stage-body"
                       rows={4}
@@ -785,12 +1227,38 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                     />
                   </div>
 
-                  <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
-                    <p className="text-slate-400">
-                      <strong className="text-slate-200">Prompt visual:</strong>{' '}
-                      {activeSlide.visualPrompt}
-                    </p>
-                    <p className="text-[11px] text-amber-400/90">{activeSlide.designTip}</p>
+                  {/* Editable Visual Direction & Art Notes (Synced with SlideItem) */}
+                  <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3 space-y-2.5 text-xs">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-semibold text-slate-300">
+                        Prompt Visual do Slide (editável)
+                      </span>
+                      <textarea
+                        rows={2}
+                        value={activeSlide.visualPrompt}
+                        onChange={(e) =>
+                          onUpdateSlideText(activeSlide.id, {
+                            visualPrompt: e.target.value.slice(0, 500),
+                          })
+                        }
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 leading-relaxed focus:outline-none focus:border-amber-500"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-semibold text-amber-300/90">
+                        Direção de Design &amp; Nota de Arte
+                      </span>
+                      <input
+                        type="text"
+                        value={activeSlide.designTip}
+                        onChange={(e) =>
+                          onUpdateSlideText(activeSlide.id, {
+                            designTip: e.target.value.slice(0, 350),
+                          })
+                        }
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-amber-200/95 focus:outline-none focus:border-amber-500"
+                      />
+                    </label>
                   </div>
                 </div>
               )}
@@ -839,9 +1307,55 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                 />
               )}
 
-              {/* TAB 4: ESTILO (Texto de Apoio Visibility + Typography) */}
+              {/* TAB 4: ESTILO (Quick Deck Visual Style & Palette + Typography) */}
               {inspectorTab === 'style' && (
                 <div className="space-y-3">
+                  {onUpdateBriefingVisuals && (
+                    <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                      <div className="text-xs font-semibold text-slate-100">
+                        Estilo Visual &amp; Paleta Global do Carrossel
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label className="space-y-1 text-[11px] text-slate-400">
+                          <span>Estilo Visual</span>
+                          <select
+                            aria-label="Estilo visual do estúdio"
+                            value={briefing.visualStyle}
+                            onChange={(e) =>
+                              onUpdateBriefingVisuals({
+                                visualStyle: e.target.value as VisualStyleId,
+                              })
+                            }
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                          >
+                            {VISUAL_STYLES.map((st) => (
+                              <option key={st.id} value={st.id}>
+                                {st.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1 text-[11px] text-slate-400">
+                          <span>Paleta de Cores</span>
+                          <select
+                            aria-label="Paleta de cores do estúdio"
+                            value={briefing.paletteId}
+                            onChange={(e) =>
+                              onUpdateBriefingVisuals({ paletteId: e.target.value })
+                            }
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                          >
+                            {COLOR_PALETTES.map((pal) => (
+                              <option key={pal.id} value={pal.id}>
+                                {pal.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
                   <BodyTypographyControl
                     typography={typography}
                     backgroundHex={activeBgHex}
@@ -868,6 +1382,38 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                     idPrefix={`stage-slide-${activeSlide.slideNumber}-typo`}
                   />
                 </div>
+              )}
+
+              {/* TAB 5: IA & QA (Surgical Per-Slide AI Director + Approval + Batch Tools + Caption) */}
+              {inspectorTab === 'ai_qa' && activeSlideDiagnostic && (
+                <StudioDirectorAiQaPanel
+                  activeSlide={activeSlide}
+                  slides={slides}
+                  slideDiagnostic={activeSlideDiagnostic}
+                  deckHealth={deckHealth}
+                  approvalStatus={approvalMap[activeSlide.id] || 'rascunho'}
+                  onChangeApprovalStatus={(slideId, status) =>
+                    setApprovalMap((prev) => ({ ...prev, [slideId]: status }))
+                  }
+                  isPolishingSlide={polishingStudioSlideId === activeSlide.id}
+                  lastPolishRationale={lastStudioPolishRationale}
+                  cognitiveSyncLabel={cognitiveSyncLabel}
+                  onPolishSlideWithAI={(slideId, mode, custom) =>
+                    onPolishSlideWithAI?.(slideId, mode, custom)
+                  }
+                  onFindAndReplaceInDeck={(find, replace, cs) =>
+                    onFindAndReplaceInDeck?.(find, replace, cs)
+                  }
+                  onStandardizeKickers={(prefix) => onStandardizeKickers?.(prefix)}
+                  caption={carouselResult.caption}
+                  hashtags={carouselResult.hashtags}
+                  copiedCaption={copiedCaption}
+                  onUpdateCaptionAndHashtags={(cap, tags) =>
+                    onUpdateCaptionAndHashtags?.(cap, tags)
+                  }
+                  onCopyCaption={onCopyCaption}
+                  onExportStoryboardMarkdown={handleExportStoryboardMarkdown}
+                />
               )}
             </div>
           </div>

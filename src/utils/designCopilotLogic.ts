@@ -183,6 +183,73 @@ export interface SlideDesignOverride {
   designRationale: string;
 }
 
+export type DesignNicheId =
+  | 'auto'
+  | 'tecnologia_saas'
+  | 'saude_clinicas'
+  | 'financas_investimentos'
+  | 'direito_consultoria'
+  | 'arquitetura_imoveis'
+  | 'gastronomia_hospitalidade'
+  | 'moda_beleza_luxo'
+  | 'educacao_infoprodutos'
+  | 'esporte_performance'
+  | 'arte_cultura_eventos'
+  | 'varejo_campanhas';
+
+export type ArtMovementId =
+  | 'auto'
+  | 'suico_internacional'
+  | 'editorial_museu'
+  | 'ui_modular_saas'
+  | 'poster_contemporaneo'
+  | 'noir_cinematografico'
+  | 'organico_artesanal'
+  | 'pop_editorial_energia';
+
+export type ColorHarmonyMode =
+  | 'auto'
+  | 'monocromatico_luxo'
+  | 'complementar_editorial'
+  | 'analogo_harmonico'
+  | 'duotone_impacto'
+  | 'triade_equilibrada';
+
+export type SlideDesignTacticId =
+  | 'capa_magnetica'
+  | 'editorial_respiro'
+  | 'poster_bold'
+  | 'ui_modular'
+  | 'cta_conversao';
+
+export interface DesignDirectorConfig {
+  nicheId: DesignNicheId;
+  artMovementId: ArtMovementId;
+  colorHarmonyMode: ColorHarmonyMode;
+  surfacePreference: 'auto' | 'dark' | 'light';
+  layoutVariety: 'coeso' | 'dinamico' | 'ousado';
+}
+
+export interface DesignConceptVariant {
+  id: 'A' | 'B' | 'C';
+  label: string;
+  conceptName: string;
+  rationale: string;
+  artMovementId: ArtMovementId;
+  luxuryAestheticCategory: LuxuryAestheticCategoryId;
+  premiumTextureFinish: PremiumTextureFinishId;
+  recommendedBackdropId: DesignBackdropId;
+  colors: DesignColorSystem;
+  typography: DesignTypographyDirective;
+  globalLayout: {
+    layoutArchetype: DesignLayoutArchetype;
+    shapeMotif: DesignShapeMotif;
+    verticalAnchor: DesignVerticalAnchor;
+    textAlign: 'left' | 'center' | 'right';
+    kickerStyle: DesignKickerStyle;
+  };
+}
+
 export interface DesignCopilotPlan {
   artDirectionName: string;
   detectedThemeCategory: ThemeCategoryId;
@@ -192,6 +259,10 @@ export interface DesignCopilotPlan {
   premiumTextureFinish: PremiumTextureFinishId;
   premiumTextureLabel: string;
   protectedPaletteId?: string | null;
+  creativeNicheId?: DesignNicheId;
+  artMovementId?: ArtMovementId;
+  colorHarmonyMode?: ColorHarmonyMode;
+  conceptVariants?: DesignConceptVariant[];
   themeInsight: string;
   recommendedOptions: DesignThemeOption[];
   specialtyFocus: DesignSpecialtyFocus;
@@ -1809,6 +1880,124 @@ export function normalizeDesignCopilotPlan(
       ? raw.protectedPaletteId.trim().slice(0, 48)
       : null;
 
+  const validNicheIds = DESIGN_NICHES.map((n) => n.id);
+  const creativeNicheId: DesignNicheId = validNicheIds.includes(raw?.creativeNicheId)
+    ? raw.creativeNicheId
+    : inferDesignNicheFromText(`${briefingThemeText} ${slides.map((s) => s.headline).join(' ')}`);
+
+  const validMovementIds = ART_MOVEMENTS.map((m) => m.id);
+  const artMovementId: ArtMovementId = validMovementIds.includes(raw?.artMovementId)
+    ? raw.artMovementId
+    : getDesignNicheSpec(creativeNicheId).recommendedMovement;
+
+  const validHarmonyIds = COLOR_HARMONY_MODES.map((h) => h.id);
+  const colorHarmonyMode: ColorHarmonyMode = validHarmonyIds.includes(raw?.colorHarmonyMode)
+    ? raw.colorHarmonyMode
+    : 'complementar_editorial';
+
+  const rawVariants: any[] = Array.isArray(raw?.conceptVariants) ? raw.conceptVariants : [];
+  const variantIds: Array<'A' | 'B' | 'C'> = ['A', 'B', 'C'];
+  const normalizedVariants: DesignConceptVariant[] = [];
+
+  for (let i = 0; i < Math.min(3, rawVariants.length); i++) {
+    const v = rawVariants[i];
+    if (!v || typeof v !== 'object') continue;
+    const vBackdropId: DesignBackdropId = VALID_BACKDROP_IDS.includes(v.recommendedBackdropId)
+      ? v.recommendedBackdropId
+      : normalizedOptions[i]?.backdropId || recommendedBackdropId;
+    const vBackdropSpec = getDesignBackdropSpec(vBackdropId);
+    const vHeadingFont = normalizeFontFamily(v?.typography?.headingFont, headingFont);
+    const vBodyFont = normalizeFontFamily(v?.typography?.bodyFont, bodyFont);
+    const vHeadingScale = clamp(Number(v?.typography?.headingSizeScale) || headingSizeScale, 0.85, 1.36);
+    const vBodyScale = clamp(Number(v?.typography?.bodySizeScale) || bodySizeScale, 0.85, 1.2);
+    const vLetterSpacing =
+      Math.round(clamp(Number(v?.typography?.letterSpacingPx) ?? letterSpacingPx, -2, 3.5) * 10) / 10;
+    const vLuxury: LuxuryAestheticCategoryId = VALID_LUXURY_AESTHETICS.includes(v.luxuryAestheticCategory)
+      ? v.luxuryAestheticCategory
+      : luxuryAestheticCategory;
+    const vTexture: PremiumTextureFinishId = VALID_TEXTURE_FINISHES.includes(v.premiumTextureFinish)
+      ? v.premiumTextureFinish
+      : LUXURY_AESTHETIC_CATALOG[vLuxury].defaultTexture;
+    const vMovement: ArtMovementId = validMovementIds.includes(v.artMovementId)
+      ? v.artMovementId
+      : artMovementId;
+
+    normalizedVariants.push({
+      id: variantIds[i],
+      label:
+        typeof v.label === 'string' && v.label.trim()
+          ? v.label.trim().slice(0, 48)
+          : i === 0
+          ? 'Conceito A · Assinatura Principal'
+          : i === 1
+          ? 'Conceito B · Contraste Ousado'
+          : 'Conceito C · Atmosfera Alternativa',
+      conceptName:
+        typeof v.conceptName === 'string' && v.conceptName.trim()
+          ? v.conceptName.trim().slice(0, 80)
+          : `${ART_MOVEMENTS.find((m) => m.id === vMovement)?.label || 'Editorial'} · ${vBackdropSpec?.name || 'Arte'}`,
+      rationale:
+        typeof v.rationale === 'string' && v.rationale.trim()
+          ? v.rationale.trim().slice(0, 220)
+          : `Rota criativa com ${vHeadingFont} + ${vBodyFont} e acabamento ${PREMIUM_TEXTURE_CATALOG[vTexture].label}.`,
+      artMovementId: vMovement,
+      luxuryAestheticCategory: vLuxury,
+      premiumTextureFinish: vTexture,
+      recommendedBackdropId: vBackdropId,
+      colors: ensureAccessibleDesignColors(v.colors || vBackdropSpec?.defaultPalette || colors, vBackdropSpec),
+      typography: {
+        headingFont: vHeadingFont,
+        bodyFont: vBodyFont,
+        headingWeight: normalizeFontWeight(vHeadingFont, v?.typography?.headingWeight, 700),
+        bodyWeight: normalizeFontWeight(vBodyFont, v?.typography?.bodyWeight, 400),
+        headingSizeScale: vHeadingScale,
+        bodySizeScale: vBodyScale,
+        lineHeightScale: clamp(Number(v?.typography?.lineHeightScale) || 1.16, 1.06, 1.45),
+        letterSpacingPx: vLetterSpacing,
+        headingUppercase: Boolean(v?.typography?.headingUppercase),
+        textShadowStrength: clamp(
+          Number(v?.typography?.textShadowStrength) ?? (vBackdropSpec?.surfaceTone === 'light' ? 0 : 18),
+          0,
+          65
+        ),
+        hierarchyLabel:
+          typeof v?.typography?.hierarchyLabel === 'string' && v.typography.hierarchyLabel.trim()
+            ? v.typography.hierarchyLabel.trim().slice(0, 48)
+            : typography.hierarchyLabel,
+        kerningNote:
+          typeof v?.typography?.kerningNote === 'string' && v.typography.kerningNote.trim()
+            ? v.typography.kerningNote.trim().slice(0, 140)
+            : `Escala ${Math.round(vHeadingScale * 100)}%/${Math.round(vBodyScale * 100)}% · Kerning ${vLetterSpacing}px`,
+      },
+      globalLayout: {
+        layoutArchetype: VALID_LAYOUT_ARCHETYPES.includes(v?.globalLayout?.layoutArchetype)
+          ? v.globalLayout.layoutArchetype
+          : globalArchetype,
+        shapeMotif: VALID_SHAPE_MOTIFS.includes(v?.globalLayout?.shapeMotif)
+          ? v.globalLayout.shapeMotif
+          : globalShape,
+        verticalAnchor:
+          v?.globalLayout?.verticalAnchor === 'top' ||
+          v?.globalLayout?.verticalAnchor === 'bottom' ||
+          v?.globalLayout?.verticalAnchor === 'center'
+            ? v.globalLayout.verticalAnchor
+            : globalAnchor,
+        textAlign:
+          v?.globalLayout?.textAlign === 'center' ||
+          v?.globalLayout?.textAlign === 'right' ||
+          v?.globalLayout?.textAlign === 'left'
+            ? v.globalLayout.textAlign
+            : globalAlign,
+        kickerStyle:
+          v?.globalLayout?.kickerStyle === 'accent_bar' ||
+          v?.globalLayout?.kickerStyle === 'editorial_badge' ||
+          v?.globalLayout?.kickerStyle === 'minimal_text'
+            ? v.globalLayout.kickerStyle
+            : globalKickerStyle,
+      },
+    });
+  }
+
   return {
     artDirectionName:
       typeof raw?.artDirectionName === 'string' && raw.artDirectionName.trim()
@@ -1821,6 +2010,10 @@ export function normalizeDesignCopilotPlan(
     premiumTextureFinish,
     premiumTextureLabel: textureSpec.label,
     protectedPaletteId,
+    creativeNicheId,
+    artMovementId,
+    colorHarmonyMode,
+    ...(normalizedVariants.length > 0 ? { conceptVariants: normalizedVariants } : {}),
     themeInsight:
       typeof raw?.themeInsight === 'string' && raw.themeInsight.trim()
         ? raw.themeInsight.trim().slice(0, 260)
@@ -1932,3 +2125,693 @@ export function buildTypographyFromDesignPlan(
     },
   };
 }
+
+// ============================================================================
+// CHIEF CREATIVE DIRECTOR CATALOGS, HEURISTIC DESIGN AUDIT & DESIGN TOKENS
+// ============================================================================
+
+export interface DesignNicheSpec {
+  id: DesignNicheId;
+  label: string;
+  visualCodes: string;
+  recommendedFonts: string;
+  recommendedAesthetic: LuxuryAestheticCategoryId;
+  recommendedMovement: ArtMovementId;
+  colorPsychology: string;
+  avoidCliches: string;
+}
+
+export const DESIGN_NICHES: DesignNicheSpec[] = [
+  {
+    id: 'auto',
+    label: 'Detecção Inteligente (Automático)',
+    visualCodes: 'Lê tema, público e slides para sintetizar códigos visuais nativos do segmento.',
+    recommendedFonts: 'Par de alto contraste adaptado ao setor (Display + Corpo limpo)',
+    recommendedAesthetic: 'editorial_alto_contraste',
+    recommendedMovement: 'editorial_museu',
+    colorPsychology: 'Distribuição 60-30-10 coerente com a emoção central da mensagem.',
+    avoidCliches: 'Evitar fundos genéricos desconectados do conteúdo real ou neon sem propósito.',
+  },
+  {
+    id: 'tecnologia_saas',
+    label: 'Tech, IA & SaaS',
+    visualCodes: 'Grid modular preciso, superfícies escuras ou vidro-gelo limpo, hierarquia de produto digital e micro-estruturas geométricas.',
+    recommendedFonts: 'Bricolage Grotesque ou Syne + Plus Jakarta Sans / Manrope',
+    recommendedAesthetic: 'cromatico_impacto',
+    recommendedMovement: 'ui_modular_saas',
+    colorPsychology: 'Obsidiana/Ardósia + Ciano/Esmeralda/Índigo preciso transmitindo clareza técnica e inovação confiável.',
+    avoidCliches: 'Evitar cérebros brilhantes caricatos, matriz verde estereotipada e poluição neon roxo/magenta.',
+  },
+  {
+    id: 'saude_clinicas',
+    label: 'Saúde, Medicina & Clínicas',
+    visualCodes: 'Respiro luminoso, precisão clínica acolhedora, tipografia de alta legibilidade, tons minerais/sálvia/marfim/petróleo sereno.',
+    recommendedFonts: 'Fraunces ou DM Serif Display + Plus Jakarta Sans / DM Sans',
+    recommendedAesthetic: 'minimalismo_sofisticado',
+    recommendedMovement: 'organico_artesanal',
+    colorPsychology: 'Off-white mineral, sálvia, azul-petróleo suave e acentos sóbrios que comunicam confiança científica e empatia.',
+    avoidCliches: 'Evitar vermelho alarmista excessivo, estética de panfleto de farmácia e fontes infantis.',
+  },
+  {
+    id: 'financas_investimentos',
+    label: 'Finanças, Wealth & B2B',
+    visualCodes: 'Rigor editorial suíço, proporção arquitetônica, filetes finos, superfícies grafite/marinho/esmeralda-profundo e metálico discreto.',
+    recommendedFonts: 'Bodoni Moda ou Cormorant Garamond + Manrope / Public Sans',
+    recommendedAesthetic: 'luxo_nocturno_metalico',
+    recommendedMovement: 'suico_internacional',
+    colorPsychology: 'Marinho profundo, grafite, marfim e ouro-champanhe comunicam solidez patrimonial e clareza analítica.',
+    avoidCliches: 'Evitar cifrões gigantes, gráficos de seta verde neon genéricos e promessas visuais sensacionalistas.',
+  },
+  {
+    id: 'direito_consultoria',
+    label: 'Direito, Advocacia & Executivo',
+    visualCodes: 'Sobriedade de publicação institucional, margens amplas, serifa clássica de autoridade e ritmo calmo.',
+    recommendedFonts: 'Playfair Display ou Cinzel + Plus Jakarta Sans / Source Serif 4',
+    recommendedAesthetic: 'editorial_alto_contraste',
+    recommendedMovement: 'editorial_museu',
+    colorPsychology: 'Ébano, borgonha fechado, marfim-algodão e bronze sóbrio reforçam credibilidade e respeito normativo.',
+    avoidCliches: 'Evitar martelos/balanças clichês, cores berrantes e estética promocional de varejo.',
+  },
+  {
+    id: 'arquitetura_imoveis',
+    label: 'Arquitetura, Interiores & Alto Padrão',
+    visualCodes: 'Espaço negativo arquitetônico, composição assimétrica de galeria, texturas minerais (travertino, linho, concreto fino).',
+    recommendedFonts: 'Cormorant Garamond ou Bodoni Moda + DM Sans / Outfit',
+    recommendedAesthetic: 'minimalismo_sofisticado',
+    recommendedMovement: 'editorial_museu',
+    colorPsychology: 'Areia, travertino, carvão fosco e bronze quente evocam permanência, materialidade e sofisticação.',
+    avoidCliches: 'Evitar caixas coloridas pesadas tampando a atmosfera espacial e selos promocionais agressivos.',
+  },
+  {
+    id: 'gastronomia_hospitalidade',
+    label: 'Gastronomia, Cafeterias & Hotelaria',
+    visualCodes: 'Calor sensorial, iluminação natural lateral, texturas de papel algodão/linho e tipografia editorial convidativa.',
+    recommendedFonts: 'Fraunces ou Playfair Display + DM Sans / Lora',
+    recommendedAesthetic: 'organico_tatil_editorial',
+    recommendedMovement: 'organico_artesanal',
+    colorPsychology: 'Creme quente, espresso, terracota nobre, verde-oliva e âmbar despertam apetite e hospitalidade.',
+    avoidCliches: 'Evitar azul frio sintético, brilho plástico artificial e fontes mecânicas sem calor.',
+  },
+  {
+    id: 'moda_beleza_luxo',
+    label: 'Moda, Beleza & Editorial de Luxo',
+    visualCodes: 'Capa de revista de moda, contraste tipográfico dramático, kerning generoso em subtítulos e luxo silencioso.',
+    recommendedFonts: 'Bodoni Moda ou Italiana + Plus Jakarta Sans / Manrope',
+    recommendedAesthetic: 'minimalismo_sofisticado',
+    recommendedMovement: 'editorial_museu',
+    colorPsychology: 'Preto galeria, champanhe, rosé seco, marfim e prata acetinada destacam desejo e assinatura autoral.',
+    avoidCliches: 'Evitar rosa chiclete saturado, excesso de ornamentos e fontes cursivas ilegíveis no mobile.',
+  },
+  {
+    id: 'educacao_infoprodutos',
+    label: 'Educação, Mentorias & Livros',
+    visualCodes: 'Clareza didática de alta escaneabilidade, blocos numerados limpos, contraste confortável para leitura sequencial.',
+    recommendedFonts: 'Bricolage Grotesque ou Playfair Display + Plus Jakarta Sans',
+    recommendedAesthetic: 'editorial_alto_contraste',
+    recommendedMovement: 'suico_internacional',
+    colorPsychology: 'Papel quente ou índigo escuro + destaque âmbar/cobalto focado na retenção de aprendizado.',
+    avoidCliches: 'Evitar paredes densas de texto sem hierarquia e visuais caricatos de sala de aula.',
+  },
+  {
+    id: 'esporte_performance',
+    label: 'Esporte, Fitness & Alta Performance',
+    visualCodes: 'Tipografia condensada cinética, faixas diagonais, alto contraste atlético e energia de pôster esportivo.',
+    recommendedFonts: 'Oswald ou Barlow Condensed / Antonio + Plus Jakarta Sans / Manrope',
+    recommendedAesthetic: 'cromatico_impacto',
+    recommendedMovement: 'poster_contemporaneo',
+    colorPsychology: 'Carvão/asfalto, branco puro e acento laranja/limão/cobalto expressam tração, ritmo e disciplina.',
+    avoidCliches: 'Evitar excesso de filtros escuros que matam a leitura e fontes finas frágeis.',
+  },
+  {
+    id: 'arte_cultura_eventos',
+    label: 'Arte, Cultura, Música & Eventos',
+    visualCodes: 'Estética de cartaz de exposição e festival, ritmo assimétrico expressivo, luz dramática e identidade memorável.',
+    recommendedFonts: 'Syne ou Fraunces / Playfair Display + DM Sans / Manrope',
+    recommendedAesthetic: 'luxo_nocturno_metalico',
+    recommendedMovement: 'noir_cinematografico',
+    colorPsychology: 'Palco noturno, safira, ameixa, dourado ou marfim de museu criam senso de ocasião única.',
+    avoidCliches: 'Evitar panfletos lotados de fontes diferentes e falta de ponto focal único.',
+  },
+  {
+    id: 'varejo_campanhas',
+    label: 'Varejo, E-commerce & Campanhas',
+    visualCodes: 'Hierarquia de oferta cristalina, contraste instantâneo para parada de scroll e enquadramento focado no benefício.',
+    recommendedFonts: 'Outfit ou Oswald / Bricolage Grotesque + Plus Jakarta Sans',
+    recommendedAesthetic: 'cromatico_impacto',
+    recommendedMovement: 'pop_editorial_energia',
+    colorPsychology: 'Fundo de alto contraste com acento de conversão concentrado nos 10% críticos (oferta/CTA).',
+    avoidCliches: 'Evitar aparência amadora de encarte lotado; manter elegância mesmo em ofertas agressivas.',
+  },
+];
+
+export interface ArtMovementSpec {
+  id: ArtMovementId;
+  label: string;
+  philosophy: string;
+  preferredArchetypes: DesignLayoutArchetype[];
+  preferredMotifs: DesignShapeMotif[];
+}
+
+export const ART_MOVEMENTS: ArtMovementSpec[] = [
+  {
+    id: 'auto',
+    label: 'Automático (Direção Adaptativa)',
+    philosophy: 'Seleciona o movimento artístico ideal conforme nicho, tema e emoção do roteiro.',
+    preferredArchetypes: ['magazine_cover', 'editorial_split', 'swiss_band', 'poster_center'],
+    preferredMotifs: ['clean_swiss_rules', 'editorial_arch', 'corner_brackets'],
+  },
+  {
+    id: 'suico_internacional',
+    label: 'Suíço Internacional & Bauhaus',
+    philosophy: 'Grid matemático rigoroso, assimetria funcional, filetes finos e clareza tipográfica absoluta.',
+    preferredArchetypes: ['swiss_band', 'editorial_split', 'asymmetric_bottom'],
+    preferredMotifs: ['clean_swiss_rules', 'geometric_blocks', 'corner_brackets'],
+  },
+  {
+    id: 'editorial_museu',
+    label: 'Editorial de Revista & Museu',
+    philosophy: 'Luxo silencioso, amplo espaço negativo, contraste serifa/sans refinado e ritmo de publicação impressa.',
+    preferredArchetypes: ['magazine_cover', 'editorial_split', 'asymmetric_bottom'],
+    preferredMotifs: ['editorial_arch', 'clean_swiss_rules', 'corner_brackets'],
+  },
+  {
+    id: 'ui_modular_saas',
+    label: 'UI/UX Modular & Bento Web',
+    philosophy: 'Precisão de interface contemporânea, superfícies em camadas limpas, contraste WCAG rigoroso e ritmo modular.',
+    preferredArchetypes: ['framed_card', 'editorial_split', 'swiss_band'],
+    preferredMotifs: ['corner_brackets', 'geometric_blocks', 'clean_swiss_rules'],
+  },
+  {
+    id: 'poster_contemporaneo',
+    label: 'Pôster Gráfico Contemporâneo',
+    philosophy: 'Tipografia como protagonista monumental, impacto instantâneo em 2 segundos e geometria de alta tensão.',
+    preferredArchetypes: ['poster_center', 'magazine_cover', 'swiss_band'],
+    preferredMotifs: ['diagonal_ribbon', 'geometric_blocks', 'concentric_rings'],
+  },
+  {
+    id: 'noir_cinematografico',
+    label: 'Noir de Estúdio & Metálico',
+    philosophy: 'Atmosfera profunda, luz direcional dramática, acentos ouro/champanhe/platina e sofisticação noturna.',
+    preferredArchetypes: ['magazine_cover', 'asymmetric_bottom', 'poster_center'],
+    preferredMotifs: ['floating_orbs', 'editorial_arch', 'concentric_rings'],
+  },
+  {
+    id: 'organico_artesanal',
+    label: 'Orgânico Tátil & Botânico',
+    philosophy: 'Texturas de papel algodão, linho e papiro, tons minerais/terrosos e elegância acolhedora.',
+    preferredArchetypes: ['editorial_split', 'framed_card', 'magazine_cover'],
+    preferredMotifs: ['editorial_arch', 'clean_swiss_rules', 'floating_orbs'],
+  },
+  {
+    id: 'pop_editorial_energia',
+    label: 'Pop Editorial & Alta Energia',
+    philosophy: 'Contraste cromático magnético, ritmo vibrante para campanhas sociais e conversão imediata.',
+    preferredArchetypes: ['poster_center', 'swiss_band', 'framed_card'],
+    preferredMotifs: ['diagonal_ribbon', 'geometric_blocks', 'floating_orbs'],
+  },
+];
+
+export interface ColorHarmonySpec {
+  id: ColorHarmonyMode;
+  label: string;
+  rule: string;
+}
+
+export const COLOR_HARMONY_MODES: ColorHarmonySpec[] = [
+  {
+    id: 'auto',
+    label: 'Automática (60-30-10)',
+    rule: 'Equilibra 60% fundo dominante, 30% superfície estrutural e 10% acento de foco.',
+  },
+  {
+    id: 'monocromatico_luxo',
+    label: 'Monocromático Sofisticado',
+    rule: 'Variações sutis de luminância na mesma família cromática com contraste tipográfico cirúrgico.',
+  },
+  {
+    id: 'complementar_editorial',
+    label: 'Complementar Editorial',
+    rule: 'Fundo neutro/profundo contraposto por um acento oposto no círculo cromático para máxima retenção.',
+  },
+  {
+    id: 'analogo_harmonico',
+    label: 'Análogo Harmônico',
+    rule: 'Cores vizinhas de temperatura coerente que produzem atmosfera fluida de galeria.',
+  },
+  {
+    id: 'duotone_impacto',
+    label: 'Duotone de Pôster',
+    rule: 'Dois polos de contraste extremo que criam assinatura visual instantânea no feed.',
+  },
+  {
+    id: 'triade_equilibrada',
+    label: 'Tríade Equilibrada',
+    rule: 'Base neutra com dois acentos secundários equilibrados para energia sem ruído visual.',
+  },
+];
+
+export const SLIDE_DESIGN_TACTICS: Array<{
+  id: SlideDesignTacticId;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'capa_magnetica',
+    label: 'Capa Magnética',
+    description: 'Escala monumental, foco central/editorial e parada de scroll imediata.',
+  },
+  {
+    id: 'editorial_respiro',
+    label: 'Respiro Editorial',
+    description: 'Assimetria limpa com espaço negativo generoso e leitura de revista.',
+  },
+  {
+    id: 'poster_bold',
+    label: 'Pôster de Impacto',
+    description: 'Composição central forte e destaque tipográfico dramático.',
+  },
+  {
+    id: 'ui_modular',
+    label: 'Cartão Modular UI',
+    description: 'Enquadramento em cartão estruturado para dados, listas e frameworks.',
+  },
+  {
+    id: 'cta_conversao',
+    label: 'Fechamento & CTA',
+    description: 'Foco absoluto na ação final com moldura limpa e contraste elevado.',
+  },
+];
+
+export const DEFAULT_DESIGN_DIRECTOR_CONFIG: DesignDirectorConfig = {
+  nicheId: 'auto',
+  artMovementId: 'auto',
+  colorHarmonyMode: 'auto',
+  surfacePreference: 'auto',
+  layoutVariety: 'dinamico',
+};
+
+export function getDesignNicheSpec(id?: DesignNicheId | null): DesignNicheSpec {
+  return DESIGN_NICHES.find((n) => n.id === id) || DESIGN_NICHES[0];
+}
+
+export function getArtMovementSpec(id?: ArtMovementId | null): ArtMovementSpec {
+  return ART_MOVEMENTS.find((m) => m.id === id) || ART_MOVEMENTS[0];
+}
+
+export function getColorHarmonySpec(id?: ColorHarmonyMode | null): ColorHarmonySpec {
+  return COLOR_HARMONY_MODES.find((h) => h.id === id) || COLOR_HARMONY_MODES[0];
+}
+
+export function inferDesignNicheFromText(text: string): DesignNicheId {
+  const norm = (text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (/\b(medic|saude|clinic|nutri|psicolog|odonto|terapia|bem-estar|paciente|exame)\b/.test(norm)) {
+    return 'saude_clinicas';
+  }
+  if (/\b(financ|invest|patrimoni|acao|acoes|bolsa|renda|credito|banco|fintech|imposto|contabil)\b/.test(norm)) {
+    return 'financas_investimentos';
+  }
+  if (/\b(direito|advog|juridic|oab|contrato|processo|tribunal|consultoria empresarial)\b/.test(norm)) {
+    return 'direito_consultoria';
+  }
+  if (/\b(arquitet|interior|imovel|imoveis|decor|apartamento|construtora|paisagismo)\b/.test(norm)) {
+    return 'arquitetura_imoveis';
+  }
+  if (/\b(gastronom|restaurante|cafe|cafeteria|chef|receita|vinho|padaria|hotel|culinaria)\b/.test(norm)) {
+    return 'gastronomia_hospitalidade';
+  }
+  if (/\b(moda|beleza|skincare|estetica|perfume|joia|luxo|colecao|editorial de moda)\b/.test(norm)) {
+    return 'moda_beleza_luxo';
+  }
+  if (/\b(treino|fitness|esporte|academia|corrida|musculacao|atleta|performance fisica)\b/.test(norm)) {
+    return 'esporte_performance';
+  }
+  if (/\b(curso|aula|mentoria|livro|ebook|e-book|escola|professor|estudo|aprenda)\b/.test(norm)) {
+    return 'educacao_infoprodutos';
+  }
+  if (/\b(evento|congresso|show|festival|arte|exposicao|museu|musica|casamento|aniversario)\b/.test(norm)) {
+    return 'arte_cultura_eventos';
+  }
+  if (/\b(black friday|desconto|oferta|loja|ecommerce|e-commerce|varejo|cupom|promocao)\b/.test(norm)) {
+    return 'varejo_campanhas';
+  }
+  if (/\b(ia|inteligencia artificial|app|aplicativo|saas|software|startup|codigo|tech|automacao)\b/.test(norm)) {
+    return 'tecnologia_saas';
+  }
+  return 'auto';
+}
+
+/**
+ * Applies one of the A/B/C creative concept variants cleanly onto the active DesignCopilotPlan,
+ * updating aesthetic, texture, backdrop, accessible colors, typography, and slide rhythm.
+ */
+export function applyConceptVariantToDesignPlan(
+  plan: DesignCopilotPlan,
+  variant: DesignConceptVariant
+): DesignCopilotPlan {
+  const luxurySpec = LUXURY_AESTHETIC_CATALOG[variant.luxuryAestheticCategory];
+  const textureSpec = PREMIUM_TEXTURE_CATALOG[variant.premiumTextureFinish];
+  const backdropSpec = getDesignBackdropSpec(variant.recommendedBackdropId);
+  const safeColors = ensureAccessibleDesignColors(variant.colors, backdropSpec);
+  const contrastRatio = getContrastRatio(safeColors.headingColor, safeColors.scrimColor);
+  const movementSpec = getArtMovementSpec(variant.artMovementId);
+
+  const total = plan.slideOverrides.length;
+  const updatedOverrides = plan.slideOverrides.map((ov, idx) => {
+    const isFirst = idx === 0;
+    const isLast = total > 1 && idx === total - 1;
+    const archCycle = movementSpec.preferredArchetypes;
+    const motifCycle = movementSpec.preferredMotifs;
+    return {
+      ...ov,
+      layoutArchetype: isFirst
+        ? 'magazine_cover'
+        : isLast
+        ? 'poster_center'
+        : archCycle[idx % archCycle.length] || variant.globalLayout.layoutArchetype,
+      shapeMotif: motifCycle[idx % motifCycle.length] || variant.globalLayout.shapeMotif,
+      textAlign: isLast ? 'center' : variant.globalLayout.textAlign,
+      kickerStyle: variant.globalLayout.kickerStyle,
+      backdropIdOverride: null,
+    };
+  });
+
+  return {
+    ...plan,
+    artDirectionName: variant.conceptName,
+    artMovementId: variant.artMovementId,
+    luxuryAestheticCategory: variant.luxuryAestheticCategory,
+    luxuryAestheticLabel: luxurySpec.label,
+    premiumTextureFinish: variant.premiumTextureFinish,
+    premiumTextureLabel: textureSpec.label,
+    protectedPaletteId: null,
+    recommendedBackdropId: variant.recommendedBackdropId,
+    backgroundMode: plan.backgroundMode === 'keep_user_photo' ? 'keep_user_photo' : 'curated_photo',
+    colors: safeColors,
+    typography: variant.typography,
+    globalLayout: variant.globalLayout,
+    slideOverrides: updatedOverrides,
+    contrastAuditNote: `Conceito ${variant.id} aplicado · Contraste ${contrastRatio.toFixed(1)}:1 (WCAG ${
+      contrastRatio >= 7 ? 'AAA' : 'AA+'
+    }).`,
+  };
+}
+
+export interface DesignHeuristicIssue {
+  id: string;
+  dimension: 'contraste' | 'tipografia' | 'ritmo' | 'destaque' | 'formato';
+  severity: 'alta' | 'media' | 'leve';
+  title: string;
+  recommendation: string;
+  autoFixable: boolean;
+}
+
+export interface DesignHeuristicAuditReport {
+  score: number; // 0..100
+  wcagHeadingRatio: number;
+  wcagBodyRatio: number;
+  wcagHighlightRatio: number;
+  passesWcagAA: boolean;
+  rhythmDiversityCount: number;
+  issues: DesignHeuristicIssue[];
+  autoFixableCount: number;
+}
+
+/**
+ * Deterministic, zero-latency heuristic design auditor (WCAG 2.1 + Typographic Hierarchy + Gestalt Rhythm + Format Orientation).
+ */
+export function auditDesignPlanHeuristics(
+  plan: DesignCopilotPlan,
+  slides: SlideItem[],
+  imageFormat: ImageFormatId = 'feed_portrait'
+): DesignHeuristicAuditReport {
+  const issues: DesignHeuristicIssue[] = [];
+  const wcagHeadingRatio = getContrastRatio(plan.colors.headingColor, plan.colors.scrimColor);
+  const wcagBodyRatio = getContrastRatio(plan.colors.bodyColor, plan.colors.scrimColor);
+  const wcagHighlightRatio = getContrastRatio(plan.colors.highlightColor, plan.colors.scrimColor);
+
+  // 1. WCAG 2.1 Contrast
+  if (wcagHeadingRatio < 4.5) {
+    issues.push({
+      id: 'wcag-heading',
+      dimension: 'contraste',
+      severity: 'alta',
+      title: `Contraste do título baixo (${wcagHeadingRatio.toFixed(1)}:1)`,
+      recommendation: 'Eleve o contraste do título contra o fundo/scrim para no mínimo 4.8:1 (WCAG AA+).',
+      autoFixable: true,
+    });
+  }
+  if (wcagBodyRatio < 4.5) {
+    issues.push({
+      id: 'wcag-body',
+      dimension: 'contraste',
+      severity: 'alta',
+      title: `Contraste do texto de apoio baixo (${wcagBodyRatio.toFixed(1)}:1)`,
+      recommendation: 'Ajuste a cor do texto de apoio para garantir leitura confortável >= 4.5:1 no mobile.',
+      autoFixable: true,
+    });
+  }
+  if (wcagHighlightRatio < 3.2) {
+    issues.push({
+      id: 'wcag-highlight',
+      dimension: 'contraste',
+      severity: 'media',
+      title: `Cor de destaque pouco legível (${wcagHighlightRatio.toFixed(1)}:1)`,
+      recommendation: 'Calibre a cor de destaque para >= 3.5:1 garantindo ênfase sem sacrificar legibilidade.',
+      autoFixable: true,
+    });
+  }
+
+  // 2. Typographic Hierarchy & Kerning
+  const scaleRatio = plan.typography.headingSizeScale / Math.max(0.7, plan.typography.bodySizeScale);
+  if (scaleRatio < 1.12) {
+    issues.push({
+      id: 'typo-hierarchy',
+      dimension: 'tipografia',
+      severity: 'media',
+      title: `Hierarquia tipográfica comprimida (${scaleRatio.toFixed(2)}×)`,
+      recommendation: 'Aumente o contraste entre título e corpo (razão >= 1.15×) para leitura imediata.',
+      autoFixable: true,
+    });
+  }
+  if (plan.typography.headingUppercase && plan.typography.letterSpacingPx < -0.4) {
+    issues.push({
+      id: 'typo-uppercase-kerning',
+      dimension: 'tipografia',
+      severity: 'leve',
+      title: 'Caixa alta com kerning excessivamente fechado',
+      recommendation: 'Em títulos em CAIXA ALTA, use kerning >= 0px para evitar colisões entre letras.',
+      autoFixable: true,
+    });
+  }
+
+  // 3. Visual Rhythm & Composition Diversity
+  const uniqueArchetypes = new Set(plan.slideOverrides.map((o) => o.layoutArchetype));
+  const rhythmDiversityCount = uniqueArchetypes.size;
+  if (plan.slideOverrides.length >= 3 && rhythmDiversityCount < 2) {
+    issues.push({
+      id: 'rhythm-monotony',
+      dimension: 'ritmo',
+      severity: 'media',
+      title: 'Composição monótona (todos os slides com o mesmo enquadramento)',
+      recommendation: 'Alterne entre capa editorial, desenvolvimento assimétrico/modular e fechamento centralizado.',
+      autoFixable: true,
+    });
+  }
+
+  // 4. Highlight Phrase Alignment
+  let brokenHighlights = 0;
+  for (const ov of plan.slideOverrides) {
+    const slide = slides.find((s) => s.slideNumber === ov.slideNumber);
+    if (!slide) continue;
+    const tokens = tokenizeHeadlineWithHighlight(slide.headline, ov.highlightPhrase);
+    const highlightedCount = tokens.filter((t) => t.highlighted).length;
+    if (tokens.length >= 3 && (highlightedCount === 0 || highlightedCount > Math.ceil(tokens.length * 0.6))) {
+      brokenHighlights += 1;
+    }
+  }
+  if (brokenHighlights > 0) {
+    issues.push({
+      id: 'highlight-mismatch',
+      dimension: 'destaque',
+      severity: 'leve',
+      title: `${brokenHighlights} slide(s) com destaque tipográfico desalinhado do título`,
+      recommendation: 'Destaque 1 a 3 palavras exatas do título para concentrar a atenção sem excesso.',
+      autoFixable: true,
+    });
+  }
+
+  // 5. Orientation & Format Compatibility
+  const activeBackdrop = getDesignBackdropSpec(plan.recommendedBackdropId);
+  const isLandscapeFormat =
+    imageFormat === 'google_site_wide' || imageFormat === 'google_discover_landscape';
+  const isVerticalFormat =
+    imageFormat === 'feed_portrait' ||
+    imageFormat === 'stories_vertical' ||
+    imageFormat === 'pinterest_pin';
+
+  if (activeBackdrop && plan.backgroundMode === 'curated_photo') {
+    if (isVerticalFormat && activeBackdrop.orientation === 'horizontal') {
+      issues.push({
+        id: 'format-orientation-mismatch',
+        dimension: 'formato',
+        severity: 'media',
+        title: `Fundo horizontal ("${activeBackdrop.name}") em formato vertical`,
+        recommendation: 'Troque para um fundo vertical ou versátil para evitar cortes agressivos nas bordas.',
+        autoFixable: true,
+      });
+    } else if (isLandscapeFormat && activeBackdrop.orientation === 'vertical') {
+      issues.push({
+        id: 'format-orientation-mismatch',
+        dimension: 'formato',
+        severity: 'media',
+        title: `Fundo vertical ("${activeBackdrop.name}") em formato horizontal`,
+        recommendation: 'Use um fundo panorâmico ou versátil para preservar a proporção widescreen.',
+        autoFixable: true,
+      });
+    }
+  }
+
+  const penalty = issues.reduce(
+    (sum, issue) => sum + (issue.severity === 'alta' ? 22 : issue.severity === 'media' ? 12 : 6),
+    0
+  );
+  const score = Math.max(35, Math.min(100, 100 - penalty));
+
+  return {
+    score,
+    wcagHeadingRatio,
+    wcagBodyRatio,
+    wcagHighlightRatio,
+    passesWcagAA: wcagHeadingRatio >= 4.5 && wcagBodyRatio >= 4.5,
+    rhythmDiversityCount,
+    issues,
+    autoFixableCount: issues.filter((i) => i.autoFixable).length,
+  };
+}
+
+/**
+ * Deterministic 1-click heuristic fixer: repairs WCAG contrast, typographic hierarchy,
+ * visual rhythm diversity, highlight alignment, and backdrop orientation compatibility.
+ */
+export function autoFixDesignPlanHeuristics(
+  plan: DesignCopilotPlan,
+  slides: SlideItem[],
+  imageFormat: ImageFormatId = 'feed_portrait'
+): DesignCopilotPlan {
+  let nextBackdropId = plan.recommendedBackdropId;
+  const activeBackdrop = getDesignBackdropSpec(nextBackdropId);
+  const isLandscapeFormat =
+    imageFormat === 'google_site_wide' || imageFormat === 'google_discover_landscape';
+  const isVerticalFormat =
+    imageFormat === 'feed_portrait' ||
+    imageFormat === 'stories_vertical' ||
+    imageFormat === 'pinterest_pin';
+
+  if (
+    activeBackdrop &&
+    plan.backgroundMode === 'curated_photo' &&
+    ((isVerticalFormat && activeBackdrop.orientation === 'horizontal') ||
+      (isLandscapeFormat && activeBackdrop.orientation === 'vertical'))
+  ) {
+    nextBackdropId = getRecommendedBackdropForThemeAndFormat(plan.detectedThemeCategory, imageFormat);
+  }
+
+  const nextBackdropSpec = getDesignBackdropSpec(nextBackdropId);
+  const fixedColors = ensureAccessibleDesignColors(plan.colors, nextBackdropSpec);
+
+  // Fix typographic hierarchy & kerning
+  const nextBodyScale = clamp(plan.typography.bodySizeScale, 0.92, 1.06);
+  const nextHeadingScale = Math.max(plan.typography.headingSizeScale, Number((nextBodyScale * 1.18).toFixed(2)));
+  const nextLetterSpacing =
+    plan.typography.headingUppercase && plan.typography.letterSpacingPx < 0
+      ? 0.6
+      : plan.typography.letterSpacingPx;
+
+  const movementSpec = getArtMovementSpec(plan.artMovementId);
+  const uniqueArchetypes = new Set(plan.slideOverrides.map((o) => o.layoutArchetype));
+  const needsRhythmVariety = plan.slideOverrides.length >= 3 && uniqueArchetypes.size < 2;
+
+  const fixedOverrides = plan.slideOverrides.map((ov, idx) => {
+    const slide = slides.find((s) => s.slideNumber === ov.slideNumber);
+    const isFirst = idx === 0;
+    const isLast = plan.slideOverrides.length > 1 && idx === plan.slideOverrides.length - 1;
+
+    let nextHighlight = ov.highlightPhrase;
+    if (slide) {
+      const tokens = tokenizeHeadlineWithHighlight(slide.headline, ov.highlightPhrase);
+      const count = tokens.filter((t) => t.highlighted).length;
+      if (tokens.length >= 3 && (count === 0 || count > Math.ceil(tokens.length * 0.6))) {
+        nextHighlight = extractDefaultHighlightPhrase(slide.headline);
+      }
+    }
+
+    const nextArchetype = needsRhythmVariety
+      ? isFirst
+        ? 'magazine_cover'
+        : isLast
+        ? 'poster_center'
+        : movementSpec.preferredArchetypes[idx % movementSpec.preferredArchetypes.length] || 'editorial_split'
+      : ov.layoutArchetype;
+
+    return {
+      ...ov,
+      layoutArchetype: nextArchetype,
+      highlightPhrase: nextHighlight,
+    };
+  });
+
+  const contrastRatio = getContrastRatio(fixedColors.headingColor, fixedColors.scrimColor);
+
+  return {
+    ...plan,
+    recommendedBackdropId: nextBackdropId,
+    colors: fixedColors,
+    typography: {
+      ...plan.typography,
+      headingSizeScale: clamp(nextHeadingScale, 0.85, 1.36),
+      bodySizeScale: nextBodyScale,
+      letterSpacingPx: nextLetterSpacing,
+    },
+    slideOverrides: fixedOverrides,
+    contrastAuditNote: `Heurística calibrada automaticamente · Contraste ${contrastRatio.toFixed(1)}:1 (WCAG ${
+      contrastRatio >= 7 ? 'AAA' : 'AA+'
+    }).`,
+  };
+}
+
+/**
+ * Generates copy-ready CSS Design Tokens from the active DesignCopilotPlan so the visual identity
+ * can be reused across websites, landing pages, apps, and Figma systems.
+ */
+export function exportDesignPlanTokensCss(plan: DesignCopilotPlan): string {
+  const ratio = getContrastRatio(plan.colors.headingColor, plan.colors.scrimColor);
+  return [
+    `/* Design Tokens — ${plan.artDirectionName} (${plan.luxuryAestheticLabel}) */`,
+    `/* Contraste WCAG Título/Fundo: ${ratio.toFixed(1)}:1 · Acabamento: ${plan.premiumTextureLabel} */`,
+    `:root {`,
+    `  --color-bg: ${plan.colors.bgColor};`,
+    `  --color-surface: ${plan.colors.surfaceColor};`,
+    `  --color-heading: ${plan.colors.headingColor};`,
+    `  --color-body: ${plan.colors.bodyColor};`,
+    `  --color-highlight: ${plan.colors.highlightColor};`,
+    `  --color-kicker: ${plan.colors.kickerColor};`,
+    `  --color-shape-primary: ${plan.colors.shapeColor};`,
+    `  --color-shape-secondary: ${plan.colors.secondaryShapeColor};`,
+    `  --color-scrim: ${plan.colors.scrimColor};`,
+    `  --scrim-opacity: ${plan.colors.scrimOpacity.toFixed(2)};`,
+    `  --font-display: '${plan.typography.headingFont}', serif;`,
+    `  --font-body: '${plan.typography.bodyFont}', sans-serif;`,
+    `  --font-weight-display: ${plan.typography.headingWeight};`,
+    `  --font-weight-body: ${plan.typography.bodyWeight};`,
+    `  --scale-display: ${plan.typography.headingSizeScale};`,
+    `  --scale-body: ${plan.typography.bodySizeScale};`,
+    `  --line-height-display: ${plan.typography.lineHeightScale};`,
+    `  --letter-spacing-display: ${plan.typography.letterSpacingPx}px;`,
+    `}`,
+  ].join('\n');
+}
+

@@ -1,6 +1,11 @@
 import type { CarouselBriefing, PlatformId } from './carouselLogic.ts';
 import {
   buildContextProfileFromBriefing,
+  getFamiliarityOption,
+  getSensitivityOption,
+  getTimelinessOption,
+  isHighSensitivity,
+  isTimeSensitiveTimeliness,
   type EditorialContextProfile,
 } from './contextualProfileAndMemory.ts';
 import { extractPromisedNumberFromText } from './editorialExcellence.ts';
@@ -98,7 +103,10 @@ export function diagnoseEditorialGenre(profile: EditorialContextProfile): Adapti
   if (/\b(b[ií]blia|devocional|ora[cç][aã]o|evangelho|salmo|espiritual|f[eé]|reflex[aã]o\s+di[aá]ria)\b/i.test(text)) {
     return 'reflexao_devocional';
   }
-  if (profile.sensitivity === 'sensivel' || profile.sensitivity === 'regulado') {
+  if (profile.sensitivity === 'alto_risco_publico') {
+    return 'conteudo_sensivel';
+  }
+  if (isHighSensitivity(profile.sensitivity)) {
     if (/\b(esgotamento|sa[uú]de|ansiedade|depress[aã]o|apoio|acolhimento|luto|terapia|lgpd|lei|m[eé]dic[oa])\b/i.test(text)) {
       return 'conteudo_sensivel';
     }
@@ -106,7 +114,7 @@ export function diagnoseEditorialGenre(profile: EditorialContextProfile): Adapti
   if (/\b(mentoria|curso|inscri[cç][oõ]es|turma|oferta|venda|desconto|compre|matr[ií]cula|campanha)\b/i.test(text)) {
     return 'campanha';
   }
-  if (profile.timeliness !== 'atemporal') {
+  if (isTimeSensitiveTimeliness(profile.timeliness)) {
     return 'assunto_atual';
   }
   if (/\b(estudo\s+de\s+caso|case\s+de|como\s+padronizamos|bastidores\s+do\s+resultado|antes\s+e\s+depois\s+real)\b/i.test(text)) {
@@ -405,7 +413,7 @@ export function buildAdaptiveEditorialProposal(params: {
     audience: profile.audience,
     channel: profile.channel,
     strategyTitle,
-    rationale: `Diagnóstico inicial classificou a pauta como "${GENRE_LABELS[genre]}" (sensibilidade: ${profile.sensitivity}, atualidade: ${profile.timeliness}). Foram ativados apenas ${selectedModules.length} de 8 módulos para evitar burocracia ou imposição de frameworks inadequados.`,
+    rationale: `Diagnóstico inicial classificou a pauta como "${GENRE_LABELS[genre]}" (familiaridade: ${getFamiliarityOption(profile.familiarity).shortLabel}, sensibilidade: ${getSensitivityOption(profile.sensitivity).shortLabel}, atualidade: ${getTimelinessOption(profile.timeliness).shortLabel}). Foram ativados apenas ${selectedModules.length} de 8 módulos para evitar burocracia ou imposição de frameworks inadequados.`,
     selectedModules,
     optionalFrameworksSuggested,
     frameworkMandated: false,

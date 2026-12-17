@@ -11,6 +11,9 @@ import {
   Check,
   AlertCircle,
   Compass,
+  ShieldCheck,
+  Code2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   COLOR_PALETTES,
@@ -19,12 +22,16 @@ import {
 } from '../utils/carouselLogic';
 import { getContrastRatio, getContrastLabel } from '../utils/typographyLogic';
 import {
+  ART_MOVEMENTS,
+  COLOR_HARMONY_MODES,
   DESIGN_BACKDROPS_CATALOG,
   DESIGN_LAYOUT_LABELS,
+  DESIGN_NICHES,
   DESIGN_SHAPE_LABELS,
   DESIGN_SPECIALTY_OPTIONS,
   LUXURY_AESTHETIC_CATALOG,
   PREMIUM_TEXTURE_CATALOG,
+  SLIDE_DESIGN_TACTICS,
   THEME_CATEGORY_LABELS,
   THEME_FILTER_OPTIONS,
   VALID_LAYOUT_ARCHETYPES,
@@ -33,16 +40,27 @@ import {
   VALID_TEXTURE_FINISHES,
   adaptColorsForBackdrop,
   applyProtectedPaletteToDesignPlan,
+  auditDesignPlanHeuristics,
+  exportDesignPlanTokensCss,
+  getArtMovementSpec,
   getDesignBackdropSpec,
+  getDesignNicheSpec,
+  inferDesignNicheFromText,
+  type ArtMovementId,
+  type ColorHarmonyMode,
   type DesignBackdropId,
   type DesignBackgroundMode,
+  type DesignConceptVariant,
   type DesignCopilotPlan,
+  type DesignDirectorConfig,
   type DesignLayoutArchetype,
+  type DesignNicheId,
   type DesignShapeMotif,
   type DesignSpecialtyFocus,
   type LuxuryAestheticCategoryId,
   type PremiumTextureFinishId,
   type SlideDesignOverride,
+  type SlideDesignTacticId,
   type ThemeCategoryId,
 } from '../utils/designCopilotLogic';
 import { getDesignBackdropImageUrl } from '../utils/designBackdropAssets';
@@ -52,16 +70,22 @@ interface DesignCopilotPanelProps {
   slides: SlideItem[];
   creativeDirection: string;
   specialtyFocus: DesignSpecialtyFocus;
+  directorConfig: DesignDirectorConfig;
   designPlan: DesignCopilotPlan | null;
   isApplied: boolean;
   isGenerating: boolean;
+  redesigningSlideNumber: number | null;
   error: string | null;
   onChangeCreativeDirection: (value: string) => void;
   onChangeSpecialtyFocus: (value: DesignSpecialtyFocus) => void;
+  onChangeDirectorConfig: (patch: Partial<DesignDirectorConfig>) => void;
   onGenerateDesign: () => void;
   onUpdateDesignPlan: (nextPlan: DesignCopilotPlan) => void;
   onUpdateSlideDesign: (slideNumber: number, patch: Partial<SlideDesignOverride>) => void;
   onApplyDesignPlan: (plan: DesignCopilotPlan, scrollToResult?: boolean) => void;
+  onApplyConceptVariant: (variant: DesignConceptVariant) => void;
+  onAutoFixHeuristics: () => void;
+  onRedesignSlide: (slideNumber: number, tactic: SlideDesignTacticId) => void;
   onResetDesignPlan: () => void;
   onSpeakText: (text: string) => void;
 }
@@ -71,21 +95,31 @@ export const DesignCopilotPanel: React.FC<DesignCopilotPanelProps> = ({
   slides,
   creativeDirection,
   specialtyFocus,
+  directorConfig,
   designPlan,
   isApplied,
   isGenerating,
+  redesigningSlideNumber,
   error,
   onChangeCreativeDirection,
   onChangeSpecialtyFocus,
+  onChangeDirectorConfig,
   onGenerateDesign,
   onUpdateDesignPlan,
   onUpdateSlideDesign,
   onApplyDesignPlan,
+  onApplyConceptVariant,
+  onAutoFixHeuristics,
+  onRedesignSlide,
   onResetDesignPlan,
   onSpeakText,
 }) => {
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [themeFilter, setThemeFilter] = useState<'sugeridos' | 'todos' | ThemeCategoryId>('sugeridos');
+  const [copiedTokens, setCopiedTokens] = useState(false);
+  const [slideTacticSelection, setSlideTacticSelection] = useState<
+    Record<number, SlideDesignTacticId>
+  >({});
 
   // Whenever Gemini generates a fresh plan for a new theme, focus on the AI-curated theme options first
   useEffect(() => {
@@ -93,6 +127,36 @@ export const DesignCopilotPanel: React.FC<DesignCopilotPanelProps> = ({
       setThemeFilter('sugeridos');
     }
   }, [designPlan?.detectedThemeCategory, designPlan?.artDirectionName]);
+
+  const effectiveNicheId: DesignNicheId = useMemo(() => {
+    if (directorConfig.nicheId !== 'auto') return directorConfig.nicheId;
+    const combined = `${briefing.theme || ''} ${briefing.targetAudience || ''} ${creativeDirection || ''}`;
+    return inferDesignNicheFromText(combined);
+  }, [directorConfig.nicheId, briefing.theme, briefing.targetAudience, creativeDirection]);
+
+  const activeNicheSpec = useMemo(
+    () => getDesignNicheSpec(effectiveNicheId),
+    [effectiveNicheId]
+  );
+
+  const heuristicAudit = useMemo(
+    () =>
+      designPlan
+        ? auditDesignPlanHeuristics(designPlan, slides, briefing.imageFormat)
+        : null,
+    [designPlan, slides, briefing.imageFormat]
+  );
+
+  const handleCopyDesignTokens = () => {
+    if (!designPlan) return;
+    const css = exportDesignPlanTokensCss(designPlan);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(css).then(() => {
+        setCopiedTokens(true);
+        setTimeout(() => setCopiedTokens(false), 2200);
+      }).catch(() => {});
+    }
+  };
 
   const recommendedOptionMap = useMemo(() => {
     const map = new Map<DesignBackdropId, { optionTitle: string; moodTag: string; reason: string }>();
@@ -220,20 +284,22 @@ export const DesignCopilotPanel: React.FC<DesignCopilotPanelProps> = ({
         <div className="space-y-1.5 max-w-3xl">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span className="text-amber-400 font-medium">
-              Copiloto de Design Inteligente (Gemini IA)
+              Direção Criativa Multidisciplinar
             </span>
             <span aria-hidden="true">·</span>
-            <span>Apps, Eventos, Livros, Campanhas, Aniversários, Casamentos &amp; Papiros</span>
+            <span>Design Gráfico, Editorial, UI/Web &amp; Tipografia</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{slides.length} slides analisados</span>
+            <span>12 Nichos · 8 Escolas de Arte · Conceitos A/B/C</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">{slides.length} slides</span>
           </div>
           <h2 id="copiloto-design-heading" className="text-xl font-bold text-slate-100">
-            Copiloto de Design — Arte Inteligente Condizente com o Tema
+            Copiloto de Design — Direção de Arte, Heurística &amp; Estúdio Multinicho
           </h2>
           <p className="text-xs text-slate-400 leading-relaxed">
-            A IA do Gemini lê o tema do seu carrossel, captura a sua ideia e escolhe
-            automaticamente fundos, paleta de cores, tipografia e enquadramento coerentes —
-            entregando múltiplas opções visuais prontas para aplicar em 1 clique.
+            Sintetiza códigos visuais do seu segmento, propõe 3 conceitos criativos completos (A/B/C),
+            audita contraste WCAG, escala tipográfica e ritmo visual em tempo real e permite redesign
+            cirúrgico de cada slide.
           </p>
         </div>
 
@@ -273,6 +339,146 @@ export const DesignCopilotPanel: React.FC<DesignCopilotPanelProps> = ({
                 : `Copiloto de Design (${slides.length} Slides)`}
             </span>
           </button>
+        </div>
+      </div>
+
+      {/* Direção Criativa Sênior: 4-Column Control Bar (Nicho, Escola, Harmonia, Superfície & Ritmo) */}
+      <div
+        data-testid="design-director-config-bar"
+        className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="space-y-1">
+            <label
+              htmlFor="design-niche-select"
+              className="text-[11px] font-medium text-slate-300 block"
+            >
+              Nicho / Segmento de Mercado
+            </label>
+            <select
+              id="design-niche-select"
+              value={directorConfig.nicheId}
+              onChange={(e) =>
+                onChangeDirectorConfig({ nicheId: e.target.value as DesignNicheId })
+              }
+              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+            >
+              {DESIGN_NICHES.map((niche) => (
+                <option key={niche.id} value={niche.id}>
+                  {niche.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="design-movement-select"
+              className="text-[11px] font-medium text-slate-300 block"
+            >
+              Escola / Movimento de Arte
+            </label>
+            <select
+              id="design-movement-select"
+              value={directorConfig.artMovementId}
+              onChange={(e) =>
+                onChangeDirectorConfig({ artMovementId: e.target.value as ArtMovementId })
+              }
+              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+            >
+              {ART_MOVEMENTS.map((movement) => (
+                <option key={movement.id} value={movement.id}>
+                  {movement.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="design-harmony-select"
+              className="text-[11px] font-medium text-slate-300 block"
+            >
+              Harmonia Cromática
+            </label>
+            <select
+              id="design-harmony-select"
+              value={directorConfig.colorHarmonyMode}
+              onChange={(e) =>
+                onChangeDirectorConfig({
+                  colorHarmonyMode: e.target.value as ColorHarmonyMode,
+                })
+              }
+              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+            >
+              {COLOR_HARMONY_MODES.map((harmony) => (
+                <option key={harmony.id} value={harmony.id}>
+                  {harmony.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label
+                htmlFor="design-surface-select"
+                className="text-[11px] font-medium text-slate-300 block"
+              >
+                Superfície
+              </label>
+              <select
+                id="design-surface-select"
+                value={directorConfig.surfacePreference}
+                onChange={(e) =>
+                  onChangeDirectorConfig({
+                    surfacePreference: e.target.value as 'auto' | 'dark' | 'light',
+                  })
+                }
+                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="auto">Auto</option>
+                <option value="dark">Escuro</option>
+                <option value="light">Claro</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="design-variety-select"
+                className="text-[11px] font-medium text-slate-300 block"
+              >
+                Ritmo
+              </label>
+              <select
+                id="design-variety-select"
+                value={directorConfig.layoutVariety}
+                onChange={(e) =>
+                  onChangeDirectorConfig({
+                    layoutVariety: e.target.value as 'coeso' | 'dinamico' | 'ousado',
+                  })
+                }
+                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                <option value="coeso">Coeso</option>
+                <option value="dinamico">Dinâmico</option>
+                <option value="ousado">Ousado</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-slate-400">
+          <span>
+            <strong className="text-slate-200 font-medium">
+              {directorConfig.nicheId === 'auto' && effectiveNicheId !== 'auto'
+                ? `Nicho detectado: ${activeNicheSpec.label}`
+                : activeNicheSpec.label}
+            </strong>
+            {' · '}
+            {activeNicheSpec.visualCodes}
+          </span>
+          <span className="text-slate-500">{activeNicheSpec.avoidCliches}</span>
         </div>
       </div>
 
@@ -353,13 +559,20 @@ export const DesignCopilotPanel: React.FC<DesignCopilotPanelProps> = ({
 
           {designPlan ? (
             <div className="space-y-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                <span className="px-2 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/35 font-semibold">
-                  Estética: {designPlan.luxuryAestheticLabel || 'Minimalismo Sofisticado'}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-300">
+                <span className="text-amber-300 font-medium">
+                  {designPlan.luxuryAestheticLabel || 'Minimalismo Sofisticado'}
                 </span>
-                <span className="px-2 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-700 font-medium">
-                  Acabamento: {designPlan.premiumTextureLabel || 'Papel Algodão 300g'}
-                </span>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span>{designPlan.premiumTextureLabel || 'Papel Algodão 300g'}</span>
+                {designPlan.artMovementId && designPlan.artMovementId !== 'auto' && (
+                  <>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="text-slate-400">
+                      {getArtMovementSpec(designPlan.artMovementId).label}
+                    </span>
+                  </>
+                )}
               </div>
               <p className="text-slate-200 leading-relaxed">{designPlan.themeInsight}</p>
               <p className="text-slate-400 text-[11px] leading-relaxed">
@@ -474,6 +687,219 @@ export const DesignCopilotPanel: React.FC<DesignCopilotPanelProps> = ({
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {/* Real-Time Heuristic Design Audit & CSS Design Tokens Strip */}
+          {heuristicAudit && (
+            <div
+              data-testid="design-heuristic-audit"
+              className="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-100">
+                    <ShieldCheck
+                      className={`w-4 h-4 shrink-0 ${
+                        heuristicAudit.score >= 88
+                          ? 'text-emerald-400'
+                          : heuristicAudit.score >= 72
+                          ? 'text-amber-400'
+                          : 'text-rose-400'
+                      }`}
+                    />
+                    <span>Auditoria Heurística de Design</span>
+                  </span>
+                  <span
+                    className={`font-mono tabular-nums font-bold ${
+                      heuristicAudit.score >= 88
+                        ? 'text-emerald-400'
+                        : heuristicAudit.score >= 72
+                        ? 'text-amber-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {heuristicAudit.score}/100
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-300">
+                    Título {heuristicAudit.wcagHeadingRatio.toFixed(1)}:1
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-300">
+                    Apoio {heuristicAudit.wcagBodyRatio.toFixed(1)}:1
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-300">
+                    Destaque {heuristicAudit.wcagHighlightRatio.toFixed(1)}:1
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {heuristicAudit.rhythmDiversityCount} enquadramentos no ritmo
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {heuristicAudit.autoFixableCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onAutoFixHeuristics}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-400 text-slate-950 hover:bg-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>
+                        Calibrar Heurística &amp; WCAG ({heuristicAudit.autoFixableCount})
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleCopyDesignTokens}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 text-slate-200 border border-slate-700 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {copiedTokens ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Tokens CSS Copiados</span>
+                      </>
+                    ) : (
+                      <>
+                        <Code2 className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Copiar Tokens CSS</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {heuristicAudit.issues.length > 0 ? (
+                <ul className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                  {heuristicAudit.issues.map((issue) => (
+                    <li
+                      key={issue.id}
+                      className="text-[11px] text-slate-300 flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+                    >
+                      <span
+                        className={`font-semibold ${
+                          issue.severity === 'alta'
+                            ? 'text-rose-400'
+                            : issue.severity === 'media'
+                            ? 'text-amber-400'
+                            : 'text-slate-300'
+                        }`}
+                      >
+                        {issue.title}:
+                      </span>
+                      <span className="text-slate-400">{issue.recommendation}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[11px] text-emerald-400/90 pt-2 border-t border-slate-800/80">
+                  Contraste WCAG AA+, escala tipográfica, alinhamento de destaques, ritmo visual e proporção do fundo aprovados sem desvios.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Estúdio de 3 Conceitos Criativos (A / B / C) */}
+          {designPlan.conceptVariants && designPlan.conceptVariants.length > 0 && (
+            <div
+              data-testid="design-concept-variants"
+              className="space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Estúdio de 3 Conceitos Criativos (A / B / C)</span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Alterne instantaneamente entre 3 direções completas de tipografia, paleta, escola e ritmo
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {designPlan.conceptVariants.map((variant) => {
+                  const isActiveConcept =
+                    designPlan.artDirectionName === variant.conceptName &&
+                    designPlan.typography.headingFont === variant.typography.headingFont;
+                  const movementLabel = getArtMovementSpec(variant.artMovementId).label;
+                  const textureLabel =
+                    PREMIUM_TEXTURE_CATALOG[variant.premiumTextureFinish]?.label ||
+                    'Acabamento Editorial';
+
+                  return (
+                    <div
+                      key={variant.id}
+                      className={`rounded-xl border p-3.5 bg-slate-950 flex flex-col justify-between gap-3 transition-colors ${
+                        isActiveConcept
+                          ? 'border-amber-400 ring-1 ring-amber-400/40'
+                          : 'border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-100">
+                            Conceito {variant.id} · {variant.conceptName}
+                          </span>
+                          <span className="flex items-center -space-x-1 shrink-0" aria-hidden="true">
+                            {[
+                              variant.colors.bgColor,
+                              variant.colors.headingColor,
+                              variant.colors.highlightColor,
+                            ].map((hex, i) => (
+                              <span
+                                key={`${variant.id}-swatch-${i}`}
+                                className="w-4 h-4 rounded-full border border-white/25"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </span>
+                        </div>
+
+                        <div className="text-[11px] text-amber-300/90 font-medium">
+                          {variant.label}
+                        </div>
+
+                        <div className="text-[10px] text-slate-400 space-y-0.5">
+                          <div>
+                            <span className="text-slate-300 font-medium">
+                              {variant.typography.headingFont}
+                            </span>{' '}
+                            + {variant.typography.bodyFont}
+                          </div>
+                          <div>
+                            {movementLabel} · {textureLabel}
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          {variant.rationale}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onApplyConceptVariant(variant)}
+                        className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                          isActiveConcept
+                            ? 'bg-amber-400/15 text-amber-300 border border-amber-400/40'
+                            : 'bg-slate-900 text-slate-100 border border-slate-700 hover:border-amber-400 hover:text-amber-300'
+                        }`}
+                      >
+                        {isActiveConcept ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Conceito {variant.id} Ativo</span>
+                          </>
+                        ) : (
+                          <span>Aplicar Conceito {variant.id}</span>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Luxury Aesthetic Classification + Premium Texture Finishes + 8 Shielded Exclusive Palettes */}
           <div
@@ -945,9 +1371,66 @@ export const DesignCopilotPanel: React.FC<DesignCopilotPanelProps> = ({
                       </div>
                     </div>
 
-                    <p className="text-[11px] text-slate-400 border-t border-slate-800/70 pt-2 leading-snug">
-                      {override.designRationale}
-                    </p>
+                    <div className="border-t border-slate-800/70 pt-2.5 space-y-2">
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        {override.designRationale}
+                      </p>
+
+                      {/* Surgical Per-Slide AI Tactical Redesign */}
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          aria-label={`Tática de redesign IA para o slide ${override.slideNumber}`}
+                          value={
+                            slideTacticSelection[override.slideNumber] ||
+                            (override.slideNumber === 1
+                              ? 'capa_magnetica'
+                              : override.slideNumber === designPlan.slideOverrides.length
+                              ? 'cta_conversao'
+                              : 'editorial_respiro')
+                          }
+                          onChange={(e) =>
+                            setSlideTacticSelection((prev) => ({
+                              ...prev,
+                              [override.slideNumber]: e.target.value as SlideDesignTacticId,
+                            }))
+                          }
+                          className="flex-1 min-w-0 bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-amber-500"
+                        >
+                          {SLIDE_DESIGN_TACTICS.map((tactic) => (
+                            <option key={tactic.id} value={tactic.id}>
+                              {tactic.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={redesigningSlideNumber === override.slideNumber}
+                          onClick={() =>
+                            onRedesignSlide(
+                              override.slideNumber,
+                              slideTacticSelection[override.slideNumber] ||
+                                (override.slideNumber === 1
+                                  ? 'capa_magnetica'
+                                  : override.slideNumber === designPlan.slideOverrides.length
+                                  ? 'cta_conversao'
+                                  : 'editorial_respiro')
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[10px] font-semibold bg-slate-900 text-amber-300 border border-slate-700 hover:border-amber-400 disabled:opacity-60 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${
+                              redesigningSlideNumber === override.slideNumber ? 'animate-spin' : ''
+                            }`}
+                          />
+                          <span>
+                            {redesigningSlideNumber === override.slideNumber
+                              ? 'Criando...'
+                              : 'Redesenhar IA'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
                   </article>
                 );
               })}
