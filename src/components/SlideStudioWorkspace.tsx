@@ -90,6 +90,11 @@ import { BodyTypographyControl } from './BodyTypographyControl';
 import { EditorTypographyQuickControl } from './EditorTypographyQuickControl';
 import { FullscreenCarouselPresenter } from './FullscreenCarouselPresenter';
 import { StudioDirectorAiQaPanel } from './StudioDirectorAiQaPanel';
+import { NicheTemplatesGallery } from './NicheTemplatesGallery';
+import type {
+  EditorialNicheTemplate,
+  WorkspaceComplexityMode,
+} from '../utils/editorialNicheTemplates';
 
 export type StudioViewMode = 'stage' | 'grid' | 'swipe';
 export type StudioInspectorTab = 'text' | 'position' | 'photo' | 'style' | 'ai_qa';
@@ -173,6 +178,12 @@ interface SlideStudioWorkspaceProps {
   onCopyCaption: () => void;
   onSpeakText: (text: string) => void;
   onRenderedDataUrl: (slideId: string, dataUrl: string) => void;
+  workspaceMode?: WorkspaceComplexityMode;
+  activeTemplateId?: string | null;
+  onApplyNicheTemplate?: (
+    template: EditorialNicheTemplate,
+    mode: 'full_template' | 'style_only'
+  ) => void;
 }
 
 export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
@@ -235,8 +246,12 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
   onCopyCaption,
   onSpeakText,
   onRenderedDataUrl,
+  workspaceMode = 'essential',
+  activeTemplateId = null,
+  onApplyNicheTemplate,
 }) => {
   const [inspectorTab, setInspectorTab] = useState<StudioInspectorTab>('text');
+  const [showAdvancedInspector, setShowAdvancedInspector] = useState(false);
   const [mobileGridDensity, setMobileGridDensity] = useState<'compact' | 'detailed'>('compact');
   const [expandedGridCardId, setExpandedGridCardId] = useState<string | null>(null);
   const [editingGridSlideId, setEditingGridSlideId] = useState<string | null>(null);
@@ -524,7 +539,18 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Live Deck Health, Reading Pace, Approval Progress & Cognitive Sync Bar */}
+      {/* 1-Click Niche Editorial Templates Strip */}
+      {onApplyNicheTemplate && (
+        <NicheTemplatesGallery
+          activeTemplateId={activeTemplateId}
+          defaultExpanded={false}
+          compactHeader
+          onApplyTemplate={onApplyNicheTemplate}
+        />
+      )}
+
+      {/* Live Deck Health, Reading Pace, Approval Progress & Cognitive Sync Bar (Advanced Mode) */}
+      {workspaceMode === 'advanced' && (
       <div
         data-testid="studio-deck-health-bar"
         className="flex flex-wrap items-center justify-between gap-2.5 bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2 text-xs"
@@ -605,6 +631,7 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
           </button>
         </div>
       </div>
+      )}
 
       {/* Mentor Diagnostic Summary + Batch Quick Actions */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3 bg-slate-950/80 border border-slate-800/90 rounded-xl p-2.5 sm:p-3">
@@ -1060,42 +1087,65 @@ export const SlideStudioWorkspace: React.FC<SlideStudioWorkspaceProps> = ({
                 </span>
               </div>
 
-              {/* 5 Inspector Sub-Tabs */}
-              <div
-                role="tablist"
-                aria-label="Abas do inspetor do slide"
-                className="grid grid-cols-5 gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl"
-              >
-                {(
-                  [
-                    { id: 'text', label: 'Texto', icon: Type },
-                    { id: 'position', label: 'Posição', icon: Move },
-                    { id: 'photo', label: 'Foto', icon: ImageIcon },
-                    { id: 'style', label: 'Estilo', icon: Palette },
-                    { id: 'ai_qa', label: 'IA & QA', icon: Sparkles },
-                  ] as const
-                ).map(({ id, label, icon: Icon }) => {
-                  const active = inspectorTab === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      data-testid={`inspector-tab-${id}`}
-                      onClick={() => setInspectorTab(id)}
-                      className={`min-h-[40px] inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'text-slate-400 hover:text-slate-100'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {/* Inspector Sub-Tabs (Essential 3-Tab + Expandable Advanced Tabs) */}
+              {(() => {
+                const showAllTabs = workspaceMode === 'advanced' || showAdvancedInspector;
+                const visibleTabs = showAllTabs
+                  ? ([
+                      { id: 'text', label: 'Texto', icon: Type },
+                      { id: 'position', label: 'Posição', icon: Move },
+                      { id: 'photo', label: 'Foto', icon: ImageIcon },
+                      { id: 'style', label: 'Estilo', icon: Palette },
+                      { id: 'ai_qa', label: 'IA & QA', icon: Sparkles },
+                    ] as const)
+                  : ([
+                      { id: 'text', label: 'Texto', icon: Type },
+                      { id: 'photo', label: 'Foto', icon: ImageIcon },
+                      { id: 'style', label: 'Estilo', icon: Palette },
+                    ] as const);
+
+                return (
+                  <div
+                    role="tablist"
+                    aria-label="Abas do inspetor do slide"
+                    className={`grid ${showAllTabs ? 'grid-cols-5' : 'grid-cols-4'} gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl`}
+                  >
+                    {visibleTabs.map(({ id, label, icon: Icon }) => {
+                      const active = inspectorTab === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          data-testid={`inspector-tab-${id}`}
+                          onClick={() => setInspectorTab(id)}
+                          className={`min-h-[40px] inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'text-slate-400 hover:text-slate-100'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{label}</span>
+                        </button>
+                      );
+                    })}
+                    {!showAllTabs && (
+                      <button
+                        type="button"
+                        data-testid="inspector-expand-advanced"
+                        onClick={() => setShowAdvancedInspector(true)}
+                        title="Exibir abas avançadas: Posição e IA & QA"
+                        className="min-h-[40px] inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[11px] font-medium text-amber-300 hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Avançado</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Hidden File Input for Active Slide */}
               <input

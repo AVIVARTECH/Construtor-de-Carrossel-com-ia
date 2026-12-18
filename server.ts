@@ -394,7 +394,7 @@ async function startServer() {
   const aiAccessPolicy = createAiAccessPolicyMiddleware();
 
   // Global /api middleware pipeline: strict CORS -> optional Cloudflare edge-token -> Firebase ID token verifier
-  app.use('/api', createCorsMiddleware());
+  app.use('/api', createCorsMiddleware(['https://appassets.androidplatform.net']));
   app.use('/api', createEdgeTokenMiddleware());
   app.use('/api', createAttachFirebaseIdentityMiddleware());
 
@@ -5728,32 +5728,51 @@ Imagens enviadas para análise visual: ${validatedImages.length}.`;
 
   // Direct download endpoint for compiled portable app packages (path-confined & rate-limited)
   app.get('/api/download/app-package', downloadRateLimiter, (req, res) => {
-    const variant = req.query.type === 'source' ? 'source' : 'build';
-    const filename =
-      variant === 'source'
-        ? 'carrossel-ia-projeto-completo.zip'
-        : 'carrossel-ia-build-html.zip';
+    const rawType = typeof req.query.type === 'string' ? req.query.type : 'build';
+    const packageMap: Record<string, { filename: string; contentType: string }> = {
+      html: {
+        filename: 'carrossel-ia-app-html5.html',
+        contentType: 'text/html; charset=utf-8',
+      },
+      build: {
+        filename: 'carrossel-ia-build-html.zip',
+        contentType: 'application/zip',
+      },
+      android: {
+        filename: 'carrossel-ia-android-apk-projeto.zip',
+        contentType: 'application/zip',
+      },
+      'android-native': {
+        filename: 'carrossel-ia-android-nativo-compose.zip',
+        contentType: 'application/zip',
+      },
+      source: {
+        filename: 'carrossel-ia-projeto-completo.zip',
+        contentType: 'application/zip',
+      },
+    };
+    const spec = packageMap[rawType] || packageMap.build;
     const candidateDirs = [
       path.join(__dirname, 'public', 'downloads'),
       path.join(__dirname, 'dist', 'downloads'),
     ];
-    let zipPath: string | null = null;
+    let filePath: string | null = null;
     for (const dir of candidateDirs) {
-      const resolved = safeResolveConfinementPath(dir, filename);
+      const resolved = safeResolveConfinementPath(dir, spec.filename);
       if (resolved && fs.existsSync(resolved)) {
-        zipPath = resolved;
+        filePath = resolved;
         break;
       }
     }
-    if (!zipPath) {
+    if (!filePath) {
       return res.status(404).json({
         error: 'Pacote compilado ainda não encontrado. Gere o build do aplicativo primeiro.',
       });
     }
-    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Type', spec.contentType);
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    return res.sendFile(zipPath);
+    res.setHeader('Content-Disposition', `attachment; filename="${spec.filename}"`);
+    return res.sendFile(filePath);
   });
 
   app.get('/api/health', (_req, res) => {

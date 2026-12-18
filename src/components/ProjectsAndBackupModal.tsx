@@ -17,6 +17,7 @@ import {
   LogIn,
   LogOut,
   RefreshCw,
+  Smartphone,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -25,6 +26,7 @@ import type {
   StorageBackendUsed,
 } from '../utils/projectStorageLogic';
 import { apiFetch } from '../utils/apiClient';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface ProjectsAndBackupModalProps {
   isOpen: boolean;
@@ -95,7 +97,9 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'projects' | 'brand_kits' | 'backup'>('projects');
   const [newKitName, setNewKitName] = useState('');
-  const [downloadingPkg, setDownloadingPkg] = useState<'build' | 'source' | null>(null);
+  const [downloadingPkg, setDownloadingPkg] = useState<
+    'html' | 'build' | 'android' | 'android-native' | 'source' | null
+  >(null);
   const [pkgDownloadStatus, setPkgDownloadStatus] = useState<string | null>(null);
   const [readyPkgDownload, setReadyPkgDownload] = useState<{
     url: string;
@@ -103,7 +107,25 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
     sizeMb: string;
     file: File;
   } | null>(null);
+  const [copiedAndroidPrompt, setCopiedAndroidPrompt] = useState(false);
+  const { isInstallable: isPwaInstallable, isInstalled: isPwaInstalled, install: installPwa } =
+    usePWAInstall();
   const backupFileRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCopyAiStudioAndroidPrompt = async () => {
+    const liveUrl =
+      typeof window !== 'undefined' && window.location.protocol.startsWith('http')
+        ? window.location.origin
+        : 'https://ais-pre-rbadjrli33o54fodw224c7-287070935420.us-west2.run.app';
+    const prompt = `Crie um aplicativo Android nativo em Kotlin (package com.maestrosdaia.carrosselia, nome "Carrossel IA", tema escuro #020617 com destaque #FBBF24) que encapsula em tela cheia o estúdio Carrossel IA — Maestros da IA:\n\nURL principal: ${liveUrl}\n\nRequisitos:\n1. MainActivity com WebView em tela cheia (#020617), JavaScript, DOM Storage, Database, CookieManager (incluindo third-party cookies), MIXED_CONTENT_NEVER_ALLOW e Edge-to-Edge com WindowInsetsCompat (systemBars + ime).\n2. Ponte nativa @JavascriptInterface "AndroidDownloadBridge" com saveBase64File(filename, mimeType, base64Data) salvando PNG, JPEG, WebP, PDF, ZIP e JSON em MediaStore.Downloads (Downloads/CarrosselIA/).\n3. Upload de fotos da galeria via WebChromeClient.onShowFileChooser e permissão RECORD_AUDIO para o Mentor de Voz.\n4. Botão Voltar navegando no histórico da WebView e links sociais externos abrindo no app/navegador do celular.`;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedAndroidPrompt(true);
+      setTimeout(() => setCopiedAndroidPrompt(false), 3000);
+    } catch {
+      setPkgDownloadStatus('Prompt disponível dentro do arquivo PROMPT-AI-STUDIO-ANDROID.txt no ZIP Android.');
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -113,13 +135,42 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
     };
   }, [readyPkgDownload]);
 
-  const handleDownloadAppPackage = async (variant: 'build' | 'source') => {
+  const handleDownloadAppPackage = async (
+    variant: 'html' | 'build' | 'android' | 'android-native' | 'source'
+  ) => {
+    const variantMeta: Record<
+      'html' | 'build' | 'android' | 'android-native' | 'source',
+      { filename: string; mime: string; preparing: string }
+    > = {
+      html: {
+        filename: 'carrossel-ia-app-html5.html',
+        mime: 'text/html;charset=utf-8',
+        preparing: 'Preparando Aplicativo HTML5 Independente (.HTML único)...',
+      },
+      build: {
+        filename: 'carrossel-ia-build-html.zip',
+        mime: 'application/zip',
+        preparing: 'Preparando Pacote Web HTML5 Completo (.ZIP)...',
+      },
+      android: {
+        filename: 'carrossel-ia-android-apk-projeto.zip',
+        mime: 'application/zip',
+        preparing: 'Preparando Projeto Android Híbrido / APK (.ZIP)...',
+      },
+      'android-native': {
+        filename: 'carrossel-ia-android-nativo-compose.zip',
+        mime: 'application/zip',
+        preparing: 'Preparando Projeto Android NATIVO Kotlin + Jetpack Compose (.ZIP)...',
+      },
+      source: {
+        filename: 'carrossel-ia-projeto-completo.zip',
+        mime: 'application/zip',
+        preparing: 'Preparando Projeto Completo Node + IA (.ZIP)...',
+      },
+    };
+    const meta = variantMeta[variant];
     setDownloadingPkg(variant);
-    setPkgDownloadStatus(
-      variant === 'build'
-        ? 'Preparando Build HTML compilada (.ZIP)...'
-        : 'Preparando Projeto Completo (.ZIP)...'
-    );
+    setPkgDownloadStatus(meta.preparing);
     try {
       const response = await apiFetch(`/api/download/app-package?type=${variant}`, {
         method: 'GET',
@@ -129,28 +180,24 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
         throw new Error(`HTTP ${response.status}`);
       }
       const blob = await response.blob();
-      const filename =
-        variant === 'source'
-          ? 'carrossel-ia-projeto-completo.zip'
-          : 'carrossel-ia-build-html.zip';
-      const sizeMb = (blob.size / (1024 * 1024)).toFixed(1);
-      const file = new File([blob], filename, { type: 'application/zip' });
+      const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
+      const file = new File([blob], meta.filename, { type: meta.mime });
       const url = URL.createObjectURL(blob);
 
       setReadyPkgDownload((prev) => {
         if (prev?.url) URL.revokeObjectURL(prev.url);
-        return { url, filename, sizeMb, file };
+        return { url, filename: meta.filename, sizeMb, file };
       });
 
       const link = document.createElement('a');
       link.href = url;
-      link.download = filename;
+      link.download = meta.filename;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
 
       setPkgDownloadStatus(
-        `Arquivo pronto (${filename} · ${sizeMb} MB)! Se o download não iniciar automaticamente no celular, toque em "Salvar / Enviar pelo Celular" abaixo.`
+        `Arquivo pronto (${meta.filename} · ${sizeMb} MB)! Se o download não iniciar automaticamente no celular, toque em "Salvar / Enviar pelo Celular" abaixo.`
       );
     } catch {
       setPkgDownloadStatus(
@@ -667,24 +714,69 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
 
               <div className="bg-slate-900/90 border border-emerald-500/35 rounded-xl p-4 space-y-3">
                 <h3 className="text-xs font-semibold text-emerald-300">
-                  Pacotes Compilados do Aplicativo (.ZIP) — Executar em Outro Dispositivo
+                  Pacotes Portáteis do Aplicativo — HTML5 Independente &amp; Android (APK)
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Faça o download direto por aqui (sem sair do aplicativo). Escolha a Build HTML compilada para rodar em qualquer navegador/hospedagem ou o Projeto Completo para executar com servidor Node + IA Gemini em outro PC/Mac.
+                  Baixe a versão HTML5 autônoma (arquivo único pronto para abrir direto no navegador), o pacote Web HTML5 (.ZIP), o projeto Android Studio/Gradle pronto para gerar o APK nativo com 100% de paridade (incluindo GitHub Actions automático) ou o código-fonte completo com servidor Node + IA.
                 </p>
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={downloadingPkg !== null}
+                    data-testid="btn-download-android-native-zip"
+                    onClick={() => handleDownloadAppPackage('android-native')}
+                    className="sm:col-span-2 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold bg-amber-400 text-slate-950 hover:bg-amber-300 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    <Smartphone className="w-4 h-4 shrink-0" />
+                    <span>
+                      {downloadingPkg === 'android-native'
+                        ? 'Baixando App Nativo Kotlin + Compose...'
+                        : 'App Nativo Android — Kotlin + Jetpack Compose (.ZIP)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={downloadingPkg !== null}
+                    data-testid="btn-download-standalone-html"
+                    onClick={() => handleDownloadAppPackage('html')}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-400 text-slate-950 hover:bg-emerald-300 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>
+                      {downloadingPkg === 'html'
+                        ? 'Baixando HTML5 Único...'
+                        : 'App HTML5 Único (.HTML)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={downloadingPkg !== null}
+                    data-testid="btn-download-android-zip"
+                    onClick={() => handleDownloadAppPackage('android')}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-800 text-amber-300 border border-amber-500/40 hover:bg-slate-700 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>
+                      {downloadingPkg === 'android'
+                        ? 'Baixando Android Híbrido...'
+                        : 'Android Híbrido WebView / APK (.ZIP)'}
+                    </span>
+                  </button>
+
                   <button
                     type="button"
                     disabled={downloadingPkg !== null}
                     data-testid="btn-download-build-zip"
                     onClick={() => handleDownloadAppPackage('build')}
-                    className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-400 text-slate-950 hover:bg-emerald-300 disabled:opacity-60 transition-colors cursor-pointer"
+                    className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-800 text-emerald-300 border border-emerald-500/40 hover:bg-slate-700 disabled:opacity-60 transition-colors cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
+                    <Download className="w-4 h-4 shrink-0" />
                     <span>
                       {downloadingPkg === 'build'
-                        ? 'Baixando Build HTML...'
-                        : 'Baixar Build HTML Pronta (.ZIP)'}
+                        ? 'Baixando Pacote Web...'
+                        : 'Build Web HTML5 (.ZIP)'}
                     </span>
                   </button>
 
@@ -693,16 +785,49 @@ export const ProjectsAndBackupModal: React.FC<ProjectsAndBackupModalProps> = ({
                     disabled={downloadingPkg !== null}
                     data-testid="btn-download-source-zip"
                     onClick={() => handleDownloadAppPackage('source')}
-                    className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-slate-800 text-amber-300 border border-amber-500/40 hover:bg-slate-700 disabled:opacity-60 transition-colors cursor-pointer"
+                    className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-800 text-amber-300 border border-amber-500/40 hover:bg-slate-700 disabled:opacity-60 transition-colors cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
+                    <Download className="w-4 h-4 shrink-0" />
                     <span>
                       {downloadingPkg === 'source'
                         ? 'Baixando Projeto...'
-                        : 'Baixar Projeto Completo (.ZIP)'}
+                        : 'Código-Fonte Completo (.ZIP)'}
                     </span>
                   </button>
                 </div>
+                <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
+                  {isPwaInstallable && !isPwaInstalled && (
+                    <button
+                      type="button"
+                      onClick={installPwa}
+                      data-testid="btn-install-pwa-modal"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-400 text-slate-950 hover:bg-emerald-300 cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>Instalar Direto no Android (PWA)</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleCopyAiStudioAndroidPrompt}
+                    data-testid="btn-copy-aistudio-android-prompt"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-950 text-amber-300 border border-amber-500/40 hover:bg-slate-800 cursor-pointer"
+                  >
+                    {copiedAndroidPrompt ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Prompt Android Copiado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar Prompt p/ Emulador USB do AI Studio</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
                 {pkgDownloadStatus && (
                   <p
                     role="status"

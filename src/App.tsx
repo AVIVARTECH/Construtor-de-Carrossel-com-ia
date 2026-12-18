@@ -63,6 +63,15 @@ import { BrandDnaPanel } from './components/BrandDnaPanel';
 import { SocialShareExportPanel } from './components/SocialShareExportPanel';
 import { EditorialStepperBar } from './components/EditorialStepperBar';
 import { VoiceMentorDrawer } from './components/VoiceMentorDrawer';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { GuidedPilotBar } from './components/GuidedPilotBar';
+import { NicheTemplatesGallery } from './components/NicheTemplatesGallery';
+import {
+  applyNicheTemplateToWorkspace,
+  evaluateStagePilotReadiness,
+  type EditorialNicheTemplate,
+  type WorkspaceComplexityMode,
+} from './utils/editorialNicheTemplates';
 import { FloatingToast } from './components/FloatingToast';
 import { ProjectsAndBackupModal } from './components/ProjectsAndBackupModal';
 import { AccountAuthModal } from './components/AccountAuthModal';
@@ -323,6 +332,27 @@ export default function App() {
   const [planningOverrides, setPlanningOverrides] = useState<EditorialPlanningOverrides>(
     DEFAULT_EDITORIAL_PLANNING_OVERRIDES
   );
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceComplexityMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('carrossel_ia_workspace_mode');
+      return saved === 'advanced' ? 'advanced' : 'essential';
+    } catch {
+      return 'essential';
+    }
+  });
+  const [approvedSteps, setApprovedSteps] = useState<Partial<Record<EditorialStepId, boolean>>>({});
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const [showBriefingAdvanced, setShowBriefingAdvanced] = useState(false);
+  const [showDesignAdvanced, setShowDesignAdvanced] = useState(false);
+
+  const handleChangeWorkspaceMode = useCallback((mode: WorkspaceComplexityMode) => {
+    setWorkspaceMode(mode);
+    try {
+      window.localStorage.setItem('carrossel_ia_workspace_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const handleChangePlanningOverrides = useCallback((patch: Partial<EditorialPlanningOverrides>) => {
     setPlanningOverrides((prev) => ({ ...prev, ...patch }));
@@ -4287,6 +4317,9 @@ export default function App() {
               </button>
             </div>
 
+            {/* In-App PWA Install Button (Android / Desktop / iOS) */}
+            <PWAInstallButton />
+
             {/* Projects & Backup Button (Mobile/Tablet icon + label) */}
             <button
               type="button"
@@ -4414,6 +4447,58 @@ export default function App() {
             <span>{carouselResult.slides.length} slides</span>
           </div>
         </div>
+
+        {/* Guided Pilot Bar: Essencial/Avançado + Stage AI Action + Quick Approve & Advance */}
+        <GuidedPilotBar
+          evaluation={evaluateStagePilotReadiness(
+            activeStep,
+            briefing,
+            carouselResult.slides,
+            isDesignPlanApplied,
+            decisionReport?.overallScorePercent ?? null
+          )}
+          approvedSteps={approvedSteps}
+          workspaceMode={workspaceMode}
+          isAiActionBusy={
+            isGeneratingCarousel ||
+            isGeneratingCopy ||
+            isGeneratingDesign ||
+            isEvaluatingDecisions ||
+            isExportingBatch ||
+            Boolean(polishingStudioSlideId)
+          }
+          onChangeWorkspaceMode={handleChangeWorkspaceMode}
+          onRunStageAiAction={() => {
+            if (activeStep === 'briefing') {
+              void handleGenerateCarousel();
+            } else if (activeStep === 'copy') {
+              void handleGenerateCopyCopilot();
+            } else if (activeStep === 'design') {
+              void handleGenerateDesignCopilot();
+            } else if (activeStep === 'studio') {
+              const targetId = activeSlideId || carouselResult.slides[0]?.id;
+              if (targetId) {
+                void handlePolishStudioSlideWithAI(targetId, 'impacto_gancho');
+              }
+            } else if (activeStep === 'audit') {
+              void handleEvaluateCarouselDecisions();
+            } else {
+              void handleDownloadAllAsZip();
+            }
+          }}
+          onApproveAndAdvance={() => {
+            setApprovedSteps((prev) => ({ ...prev, [activeStep]: true }));
+            const nextStep = getNextEditorialStepId(activeStep);
+            if (nextStep) {
+              handleSelectEditorialStep(nextStep);
+              setStatusBanner(
+                `Etapa ${currentStepSpec.order} aprovada! Avançando para a próxima etapa da linha editorial.`
+              );
+            } else {
+              setStatusBanner('Produção aprovada nas 6 etapas! Pronto para exportar e publicar.');
+            }
+          }}
+        />
 
         {/* Validation Alerts */}
         {validationErrors.length > 0 && (
@@ -4590,39 +4675,98 @@ export default function App() {
            ============================================================ */}
         {activeStep === 'briefing' && (
           <div className="space-y-5">
-            <BriefingGuidedTour
-              briefing={briefing}
-              hasExampleRollback={Boolean(tourExampleRollbackBriefing)}
-              onApplyGuidedExample={handleApplyGuidedTourExample}
-              onRollbackGuidedExample={handleRollbackGuidedTourExample}
-              onStartVoiceTour={handleStartGuidedTour}
-              onGenerateCarousel={handleGenerateCarousel}
-              onNotify={setStatusBanner}
+            <NicheTemplatesGallery
+              activeTemplateId={activeTemplateId}
+              defaultExpanded={workspaceMode === 'essential'}
+              compactHeader
+              onApplyTemplate={(template: EditorialNicheTemplate, mode) => {
+                recordUndoSnapshot();
+                const applied = applyNicheTemplateToWorkspace(
+                  template,
+                  briefing,
+                  typography,
+                  carouselResult,
+                  mode
+                );
+                setBriefing(applied.briefing);
+                setTypography(applied.typography);
+                setCarouselResult(applied.carouselResult);
+                if (applied.carouselResult.slides[0]) {
+                  setActiveSlideId(applied.carouselResult.slides[0].id);
+                }
+                setActiveTemplateId(template.id);
+                setStatusBanner(
+                  mode === 'full_template'
+                    ? `Template "${template.name}" aplicado com estrutura completa (${applied.carouselResult.slides.length} slides)!`
+                    : `Identidade visual de "${template.name}" aplicada mantendo seus textos intactos!`
+                );
+              }}
             />
 
-            <BriefingIntelligenceStudio
-              briefing={briefing}
-              architectResult={briefingArchitectResult}
-              isArchitecting={isArchitectingBriefing}
-              architectError={briefingArchitectError}
-              hasRollback={Boolean(briefingRollbackSnapshot)}
-              onGenerateArchitect={handleGenerateBriefingArchitect}
-              onApplyBriefingPatch={handleApplyBriefingIntelligencePatch}
-              onRollbackBriefing={handleRollbackBriefingIntelligence}
-              onNotify={setStatusBanner}
-            />
+            {workspaceMode === 'essential' && !showBriefingAdvanced ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-xl px-4 py-2.5">
+                <span className="text-xs text-slate-300">
+                  Modo Essencial ativo: painéis profundos (Arquiteto IA, Matriz Cognitiva 7×3 e Tour Guiado) recolhidos para manter a tela limpa.
+                </span>
+                <button
+                  type="button"
+                  data-testid="expand-briefing-advanced"
+                  onClick={() => setShowBriefingAdvanced(true)}
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-slate-950 text-amber-300 border border-amber-500/40 hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>Abrir Painel Avançado do Briefing</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                {workspaceMode === 'essential' && showBriefingAdvanced && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setShowBriefingAdvanced(false)}
+                      className="text-xs font-medium text-slate-400 hover:text-amber-300 underline cursor-pointer"
+                    >
+                      Recolher Painel Avançado do Briefing
+                    </button>
+                  </div>
+                )}
 
-            <AdaptiveEditorialSystemPanel
-              briefing={briefing}
-              slides={carouselResult.slides}
-              caption={carouselResult.caption}
-              hashtags={carouselResult.hashtags}
-              typography={typography}
-              planningOverrides={planningOverrides}
-              onChangePlanningOverrides={handleChangePlanningOverrides}
-              onUpdateBriefing={(patch) => setBriefing((prev) => ({ ...prev, ...patch }))}
-              onNotify={setStatusBanner}
-            />
+                <BriefingGuidedTour
+                  briefing={briefing}
+                  hasExampleRollback={Boolean(tourExampleRollbackBriefing)}
+                  onApplyGuidedExample={handleApplyGuidedTourExample}
+                  onRollbackGuidedExample={handleRollbackGuidedTourExample}
+                  onStartVoiceTour={handleStartGuidedTour}
+                  onGenerateCarousel={handleGenerateCarousel}
+                  onNotify={setStatusBanner}
+                />
+
+                <BriefingIntelligenceStudio
+                  briefing={briefing}
+                  architectResult={briefingArchitectResult}
+                  isArchitecting={isArchitectingBriefing}
+                  architectError={briefingArchitectError}
+                  hasRollback={Boolean(briefingRollbackSnapshot)}
+                  onGenerateArchitect={handleGenerateBriefingArchitect}
+                  onApplyBriefingPatch={handleApplyBriefingIntelligencePatch}
+                  onRollbackBriefing={handleRollbackBriefingIntelligence}
+                  onNotify={setStatusBanner}
+                />
+
+                <AdaptiveEditorialSystemPanel
+                  briefing={briefing}
+                  slides={carouselResult.slides}
+                  caption={carouselResult.caption}
+                  hashtags={carouselResult.hashtags}
+                  typography={typography}
+                  planningOverrides={planningOverrides}
+                  onChangePlanningOverrides={handleChangePlanningOverrides}
+                  onUpdateBriefing={(patch) => setBriefing((prev) => ({ ...prev, ...patch }))}
+                  onNotify={setStatusBanner}
+                />
+              </>
+            )}
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <section
@@ -5697,53 +5841,85 @@ export default function App() {
               </div>
             </section>
 
-            {/* AI Art Direction Copilot */}
-            <DesignCopilotPanel
-              briefing={briefing}
-              slides={carouselResult.slides}
-              creativeDirection={designBrief}
-              specialtyFocus={designSpecialty}
-              directorConfig={designDirectorConfig}
-              designPlan={designPlan}
-              isApplied={isDesignPlanApplied}
-              isGenerating={isGeneratingDesign}
-              redesigningSlideNumber={redesigningDesignSlideNumber}
-              error={designError}
-              onChangeCreativeDirection={setDesignBrief}
-              onChangeSpecialtyFocus={setDesignSpecialty}
-              onChangeDirectorConfig={handleChangeDesignDirectorConfig}
-              onGenerateDesign={handleGenerateDesignCopilot}
-              onUpdateDesignPlan={handleUpdateDesignPlan}
-              onUpdateSlideDesign={handleUpdateSlideDesign}
-              onApplyDesignPlan={(plan, goStudio) => handleApplyDesignPlan(plan, goStudio)}
-              onApplyConceptVariant={handleApplyDesignConceptVariant}
-              onAutoFixHeuristics={handleAutoFixDesignHeuristics}
-              onRedesignSlide={handleRedesignSingleDesignSlide}
-              onResetDesignPlan={handleResetDesignPlan}
-              onSpeakText={speakText}
-            />
+            {/* AI Art Direction Copilot & Full Typography Studio (Collapsible in Essential Mode) */}
+            {workspaceMode === 'essential' && !showDesignAdvanced ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-xl px-4 py-3">
+                <span className="text-xs text-slate-300">
+                  Modo Essencial ativo: Copiloto de Direção de Arte IA e Estúdio Tipográfico detalhado estão recolhidos.
+                </span>
+                <button
+                  type="button"
+                  data-testid="expand-design-advanced"
+                  onClick={() => setShowDesignAdvanced(true)}
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-slate-950 text-amber-300 border border-amber-500/40 hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>Abrir Copiloto de Arte &amp; Tipografia Avançada</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                {workspaceMode === 'essential' && showDesignAdvanced && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setShowDesignAdvanced(false)}
+                      className="text-xs font-medium text-slate-400 hover:text-amber-300 underline cursor-pointer"
+                    >
+                      Recolher Painel Avançado de Design
+                    </button>
+                  </div>
+                )}
 
-            {/* Full Typography & Tonality Studio */}
-            <TypographyStudioPanel
-              briefing={briefing}
-              slides={carouselResult.slides}
-              typography={typography}
-              designPlan={isDesignPlanApplied ? designPlan : null}
-              aiPairings={aiPairings}
-              aiAnalysisSummary={aiAnalysisSummary}
-              aiVoiceScript={aiTypographyVoiceScript}
-              isAnalyzingTypography={isAnalyzingTypography}
-              bodyAiSuggestions={bodyAiSuggestions}
-              isAnalyzingBodyTypography={isAnalyzingBodyTypography}
-              onChangeTypography={setTypography}
-              onUpdateSlideText={handleUpdateSlideText}
-              onAnalyzeWithAI={handleAnalyzeTypographyWithAI}
-              onApplyPairing={handleApplyFontPairing}
-              onAnalyzeBodyWithAI={handleAnalyzeBodyTypographyWithAI}
-              onApplyBodySuggestion={handleApplyBodySuggestion}
-              onSpeakText={speakText}
-              onDownloadSlide={handleDownloadSingleSlide}
-            />
+                {/* AI Art Direction Copilot */}
+                <DesignCopilotPanel
+                  briefing={briefing}
+                  slides={carouselResult.slides}
+                  creativeDirection={designBrief}
+                  specialtyFocus={designSpecialty}
+                  directorConfig={designDirectorConfig}
+                  designPlan={designPlan}
+                  isApplied={isDesignPlanApplied}
+                  isGenerating={isGeneratingDesign}
+                  redesigningSlideNumber={redesigningDesignSlideNumber}
+                  error={designError}
+                  onChangeCreativeDirection={setDesignBrief}
+                  onChangeSpecialtyFocus={setDesignSpecialty}
+                  onChangeDirectorConfig={handleChangeDesignDirectorConfig}
+                  onGenerateDesign={handleGenerateDesignCopilot}
+                  onUpdateDesignPlan={handleUpdateDesignPlan}
+                  onUpdateSlideDesign={handleUpdateSlideDesign}
+                  onApplyDesignPlan={(plan, goStudio) => handleApplyDesignPlan(plan, goStudio)}
+                  onApplyConceptVariant={handleApplyDesignConceptVariant}
+                  onAutoFixHeuristics={handleAutoFixDesignHeuristics}
+                  onRedesignSlide={handleRedesignSingleDesignSlide}
+                  onResetDesignPlan={handleResetDesignPlan}
+                  onSpeakText={speakText}
+                />
+
+                {/* Full Typography & Tonality Studio */}
+                <TypographyStudioPanel
+                  briefing={briefing}
+                  slides={carouselResult.slides}
+                  typography={typography}
+                  designPlan={isDesignPlanApplied ? designPlan : null}
+                  aiPairings={aiPairings}
+                  aiAnalysisSummary={aiAnalysisSummary}
+                  aiVoiceScript={aiTypographyVoiceScript}
+                  isAnalyzingTypography={isAnalyzingTypography}
+                  bodyAiSuggestions={bodyAiSuggestions}
+                  isAnalyzingBodyTypography={isAnalyzingBodyTypography}
+                  onChangeTypography={setTypography}
+                  onUpdateSlideText={handleUpdateSlideText}
+                  onAnalyzeWithAI={handleAnalyzeTypographyWithAI}
+                  onApplyPairing={handleApplyFontPairing}
+                  onAnalyzeBodyWithAI={handleAnalyzeBodyTypographyWithAI}
+                  onApplyBodySuggestion={handleApplyBodySuggestion}
+                  onSpeakText={speakText}
+                  onDownloadSlide={handleDownloadSingleSlide}
+                />
+              </>
+            )}
           </div>
         )}
 
@@ -5811,6 +5987,30 @@ export default function App() {
             onCopyCaption={handleCopyCaption}
             onSpeakText={speakText}
             onRenderedDataUrl={handleRenderedDataUrl}
+            workspaceMode={workspaceMode}
+            activeTemplateId={activeTemplateId}
+            onApplyNicheTemplate={(template: EditorialNicheTemplate, mode) => {
+              recordUndoSnapshot();
+              const applied = applyNicheTemplateToWorkspace(
+                template,
+                briefing,
+                typography,
+                carouselResult,
+                mode
+              );
+              setBriefing(applied.briefing);
+              setTypography(applied.typography);
+              setCarouselResult(applied.carouselResult);
+              if (applied.carouselResult.slides[0]) {
+                setActiveSlideId(applied.carouselResult.slides[0].id);
+              }
+              setActiveTemplateId(template.id);
+              setStatusBanner(
+                mode === 'full_template'
+                  ? `Template "${template.name}" aplicado no Estúdio (${applied.carouselResult.slides.length} slides)!`
+                  : `Visual de "${template.name}" aplicado preservando todos os seus textos!`
+              );
+            }}
           />
         )}
 

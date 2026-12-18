@@ -5,13 +5,51 @@ async function getCurrentBearerToken(forceRefresh = false): Promise<string | nul
   return resolveAuthBearerToken(auth, forceRefresh);
 }
 
+const API_BASE_STORAGE_KEY = 'maestro_api_base_url';
+
+export function resolveApiUrl(input: RequestInfo | URL): RequestInfo | URL {
+  if (typeof input !== 'string' || !input.startsWith('/api/')) {
+    return input;
+  }
+  if (typeof window === 'undefined') {
+    return input;
+  }
+  const winBase = (window as unknown as { __MAESTRO_API_BASE__?: string }).__MAESTRO_API_BASE__;
+  let storedBase = '';
+  try {
+    storedBase = window.localStorage.getItem(API_BASE_STORAGE_KEY) || '';
+  } catch {
+    storedBase = '';
+  }
+  const rawBase = (storedBase || winBase || '').trim().replace(/\/$/, '');
+  if (!rawBase) {
+    return input;
+  }
+  try {
+    const parsed = new URL(rawBase);
+    if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))) {
+      return `${parsed.origin}${input}`;
+    }
+  } catch {
+    // Ignore invalid custom base URL
+  }
+  return input;
+}
+
 /**
  * Authenticated fetch wrapper for all /api/* backend calls.
  * - Automatically attaches the signed-in user's Firebase ID token as `Authorization: Bearer <token>`.
  * - If the backend rejects an expired token with 401, transparently refreshes the Firebase token once and retries.
- * - Keeps credentials same-origin and never exposes API keys.
+ * - Supports standalone HTML5 / Android WebView API origin resolution without ever exposing API keys.
  */
 export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const resolvedInput = resolveApiUrl(input);
+  const isCrossOrigin =
+    typeof resolvedInput === 'string' &&
+    typeof window !== 'undefined' &&
+    /^https?:\/\//i.test(resolvedInput) &&
+    !resolvedInput.startsWith(window.location.origin);
+
   const buildHeaders = (token: string | null): Headers => {
     const headers = new Headers(init.headers);
     if (token && !headers.has('Authorization')) {
@@ -24,18 +62,18 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   };
 
   const token = await getCurrentBearerToken(false);
-  const firstResponse = await fetch(input, {
+  const firstResponse = await fetch(resolvedInput, {
     ...init,
-    credentials: init.credentials ?? 'same-origin',
+    credentials: init.credentials ?? (isCrossOrigin ? 'omit' : 'same-origin'),
     headers: buildHeaders(token),
   });
 
   if (firstResponse.status === 401 && auth.currentUser) {
     const refreshedToken = await getCurrentBearerToken(true);
     if (refreshedToken && refreshedToken !== token) {
-      return fetch(input, {
+      return fetch(resolvedInput, {
         ...init,
-        credentials: init.credentials ?? 'same-origin',
+        credentials: init.credentials ?? (isCrossOrigin ? 'omit' : 'same-origin'),
         headers: buildHeaders(refreshedToken),
       });
     }
